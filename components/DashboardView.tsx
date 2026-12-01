@@ -13,6 +13,7 @@ import {
   EyeOff,
   PieChart,
   Plus,
+  RefreshCw,
   ShieldCheck,
   TrendingDown,
   TrendingUp,
@@ -51,6 +52,8 @@ interface DashboardViewProps {
   onAddTransaction: (presetDate?: string) => void;
   onNavigate: (tab: NavTab) => void;
   onToast: (type: 'success' | 'error', text: string) => void;
+  onRefresh: () => Promise<void>;
+  isRefreshing: boolean;
 }
 
 const NEEDS_KEYWORDS = [
@@ -189,6 +192,8 @@ export function DashboardView({
   onAddTransaction,
   onNavigate,
   onToast,
+  onRefresh,
+  isRefreshing,
 }: DashboardViewProps) {
   const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthYear());
   const [cycleSettings, setCycleSettings] = useState<{
@@ -636,6 +641,16 @@ export function DashboardView({
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            aria-label="Segarkan data"
+            title="Segarkan data"
+            onClick={() => void onRefresh()}
+            disabled={isRefreshing}
+            className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white p-2.5 text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+          </button>
           <button
             type="button"
             onClick={handleExportCsv}

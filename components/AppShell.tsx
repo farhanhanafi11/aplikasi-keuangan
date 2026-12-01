@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { TouchEvent as ReactTouchEvent } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
   ArrowLeftRight,
@@ -17,6 +18,8 @@ import {
   Wallet,
   X,
   AlertCircle,
+  ArrowDown,
+  RefreshCw,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import type {
@@ -60,6 +63,12 @@ const NAV_ITEMS: { id: NavTab; label: string; shortLabel: string; icon: typeof L
 export function AppShell({ user, onLogout }: AppShellProps) {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [dataLoading, setDataLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [pullDistance, setPullDistance] = useState(0);
+  const pullStartY = useRef<number | null>(null);
+  const pullDistanceRef = useRef(0);
+  const isPullingRef = useRef(false);
+  const refreshInProgressRef = useRef(false);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -86,7 +95,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
   }, []);
 
   const fetchAllData = useCallback(async () => {
-    const [accRes, catRes, txRes, budRes, goalRes, debtRes, recurringBillRes] = await Promise.all([
+    const [accRes, catRes, txRes, budRes, goalRes, debtRes, recurringBillRes, settingsRes] = await Promise.all([
       supabase
         .from('accounts')
         .select('*')
@@ -122,6 +131,10 @@ export function AppShell({ user, onLogout }: AppShellProps) {
         .select('*')
         .eq('user_id', user.id)
         .order('due_day', { ascending: true }),
+      supabase
+        .from('user_settings')
+        .select('*')
+        .eq('user_id', user.id),
     ]);
 
     if (accRes.error) addToast('error', `Gagal memuat dompet: ${accRes.error.message}`);
@@ -131,6 +144,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     if (goalRes.error) addToast('error', `Gagal memuat target tabungan: ${goalRes.error.message}`);
     if (debtRes.error) addToast('error', `Gagal memuat hutang dan piutang: ${debtRes.error.message}`);
     if (recurringBillRes.error) addToast('error', `Gagal memuat tagihan rutin: ${recurringBillRes.error.message}`);
+    if (settingsRes.error) addToast('error', `Gagal memuat pengaturan pengguna: ${settingsRes.error.message}`);
 
     setAccounts((accRes.data as Account[]) ?? []);
     setCategories((catRes.data as Category[]) ?? []);
@@ -142,12 +156,114 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     setDataLoading(false);
   }, [user.id, addToast]);
 
+  const refreshData = useCallback(async () => {
+    if (refreshInProgressRef.current) return;
+
+    refreshInProgressRef.current = true;
+    setIsRefreshing(true);
+    try {
+      await fetchAllData();
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Terjadi kesalahan yang tidak diketahui.';
+      addToast('error', `Gagal menyinkronkan data: ${message}`);
+    } finally {
+      refreshInProgressRef.current = false;
+      setIsRefreshing(false);
+      pullDistanceRef.current = 0;
+      setPullDistance(0);
+    }
+  }, [addToast, fetchAllData]);
+
   useEffect(() => {
     const timer = setTimeout(() => {
       void fetchAllData();
     }, 0);
     return () => clearTimeout(timer);
   }, [fetchAllData]);
+
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void refreshData();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [refreshData]);
+
+  const hasOpenDialog = () =>
+    document.querySelector('[aria-modal="true"], [role="dialog"], [role="alertdialog"]') !== null;
+
+  const handleTouchStart = (event: ReactTouchEvent<HTMLElement>) => {
+    if (
+      activeTab !== 'dashboard' ||
+      isRefreshing ||
+      window.scrollY > 0 ||
+      transactionModalRequest !== null ||
+      hasOpenDialog() ||
+      event.touches.length !== 1
+    ) {
+      pullStartY.current = null;
+      isPullingRef.current = false;
+      return;
+    }
+
+    pullStartY.current = event.touches[0].clientY;
+    isPullingRef.current = false;
+  };
+
+  const handleTouchMove = (event: ReactTouchEvent<HTMLElement>) => {
+    if (pullStartY.current === null || isRefreshing || event.touches.length !== 1) return;
+
+    const deltaY = event.touches[0].clientY - pullStartY.current;
+    if (
+      deltaY <= 0 ||
+      window.scrollY > 0 ||
+      transactionModalRequest !== null ||
+      hasOpenDialog()
+    ) {
+      pullDistanceRef.current = 0;
+      setPullDistance(0);
+      isPullingRef.current = false;
+      return;
+    }
+
+    event.preventDefault();
+    const nextDistance = Math.min(deltaY * 0.45, 90);
+    pullDistanceRef.current = nextDistance;
+    setPullDistance(nextDistance);
+    isPullingRef.current = true;
+  };
+
+  const handleTouchEnd = () => {
+    const shouldRefresh =
+      activeTab === 'dashboard' &&
+      !isRefreshing &&
+      window.scrollY <= 0 &&
+      transactionModalRequest === null &&
+      !hasOpenDialog() &&
+      isPullingRef.current &&
+      pullDistanceRef.current >= 60;
+    pullStartY.current = null;
+    isPullingRef.current = false;
+
+    if (shouldRefresh) {
+      pullDistanceRef.current = 52;
+      setPullDistance(52);
+      void refreshData();
+    } else {
+      pullDistanceRef.current = 0;
+      setPullDistance(0);
+    }
+  };
+
+  const handleTouchCancel = () => {
+    pullStartY.current = null;
+    isPullingRef.current = false;
+    if (isRefreshing) return;
+
+    pullDistanceRef.current = 0;
+    setPullDistance(0);
+  };
 
   const handleOpenAddTx = (presetDate?: string) => {
     if (accounts.length === 0) {
@@ -260,7 +376,37 @@ export function AppShell({ user, onLogout }: AppShellProps) {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 md:pl-64 pb-24 md:pb-10">
+      <main
+        className="flex-1 md:pl-64 pb-24 md:pb-10"
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
+      >
+        {activeTab === 'dashboard' && (
+          <div
+            aria-live="polite"
+            className="flex items-center justify-center gap-2 overflow-hidden text-sm font-medium text-emerald-300 transition-[height] duration-200"
+            style={{ height: isRefreshing ? 52 : pullDistance }}
+          >
+            {isRefreshing ? (
+              <>
+                <RefreshCw className="h-4 w-4 animate-spin" />
+                <span>Menyinkronkan data...</span>
+              </>
+            ) : pullDistance >= 60 ? (
+              <>
+                <ArrowDown className="h-4 w-4 rotate-180 transition-transform duration-200" />
+                <span>Lepaskan untuk memperbarui</span>
+              </>
+            ) : pullDistance > 0 ? (
+              <>
+                <ArrowDown className="h-4 w-4 transition-transform duration-200" />
+                <span>Tarik untuk menyegarkan</span>
+              </>
+            ) : null}
+          </div>
+        )}
         <div className="max-w-6xl mx-auto p-4 sm:p-6 lg:p-8">
           {dataLoading ? (
             <div className="flex flex-col items-center justify-center py-24 gap-3">
@@ -280,6 +426,8 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                   onAddTransaction={handleOpenAddTx}
                   onNavigate={setActiveTab}
                   onToast={addToast}
+                  onRefresh={refreshData}
+                  isRefreshing={isRefreshing}
                 />
               )}
               {activeTab === 'analysis' && (
@@ -303,7 +451,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                       type,
                     });
                   }}
-                  onRefresh={fetchAllData}
+                  onRefresh={refreshData}
                   onToast={addToast}
                 />
               )}
@@ -315,7 +463,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                   transactions={transactions}
                   budgets={budgets}
                   recurringBills={recurringBills}
-                  onRefresh={fetchAllData}
+                  onRefresh={refreshData}
                   onNavigateToWallets={() => setActiveTab('wallets')}
                   onToast={addToast}
                 />
@@ -333,7 +481,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                   userId={user.id}
                   accounts={accounts}
                   savingsGoals={savingsGoals}
-                  onRefresh={fetchAllData}
+                  onRefresh={refreshData}
                   onToast={addToast}
                 />
               )}
@@ -341,7 +489,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                 <DebtsView
                   accounts={accounts}
                   debts={debts}
-                  onRefresh={fetchAllData}
+                  onRefresh={refreshData}
                   onToast={addToast}
                 />
               )}
@@ -349,7 +497,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                 accounts={accounts}
                 categories={categories}
                 savingsGoals={savingsGoals}
-                onRefreshData={fetchAllData}
+                onRefreshData={refreshData}
                 pageVisible={activeTab === 'transactions'}
                 externalTransactionRequest={transactionModalRequest}
                 onConsumeExternalTransactionRequest={consumeTransactionModalRequest}
