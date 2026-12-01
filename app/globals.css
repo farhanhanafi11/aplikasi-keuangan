@@ -1,0 +1,263 @@
+@import "tailwindcss";
+
+:root {
+  --background: #0f172a;
+  --foreground: #f1f5f9;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans), Arial, Helvetica, sans-serif;
+}
+
+html,
+body {
+  color-scheme: dark;
+}
+
+body {
+  background-color: #0f172a;
+  color: #f1f5f9;
+}
+
+option {
+  background-color: #1e293b;
+  color: #f1f5f9;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: #94a3b8;
+  opacity: 1;
+}
+
+body input:focus,
+body select:focus,
+body textarea:focus {
+  border-color: #34d399;
+}
+
+.bg-white {
+  background-color: #1e293b;
+}
+
+.bg-white.shadow-sm {
+  box-shadow: 0 12px 26px -14px rgb(2 6 23 / 65%), 0 5px 12px -8px rgb(2 6 23 / 55%);
+}
+
+.bg-slate-50,
+[class*="bg-slate-50/"] {
+  background-color: #0f172a;
+}
+
+.bg-slate-100,
+[class*="bg-slate-100/"],
+[class*="bg-slate-200/"] {
+  background-color: #334155;
+}
+
+.bg-slate-200 {
+  background-color: #475569;
+}
+
+.bg-emerald-50,
+.bg-emerald-100,
+[class*="bg-emerald-50/"],
+[class*="bg-emerald-100/"] {
+  background-color: rgb(16 185 129 / 15%);
+}
+
+.bg-rose-50,
+.bg-rose-100,
+.bg-red-50,
+.bg-red-100,
+[class*="bg-rose-50/"],
+[class*="bg-rose-100/"],
+[class*="bg-red-50/"],
+[class*="bg-red-100/"] {
+  background-color: rgb(244 63 94 / 15%);
+}
+
+.bg-amber-50,
+.bg-amber-100,
+.bg-yellow-50,
+.bg-yellow-100,
+[class*="bg-amber-50/"],
+[class*="bg-amber-100/"],
+[class*="bg-yellow-50/"],
+[class*="bg-yellow-100/"] {
+  background-color: rgb(245 158 11 / 15%);
+}
+
+.bg-blue-50,
+.bg-sky-50,
+.bg-indigo-50,
+[class*="bg-blue-50/"],
+[class*="bg-sky-50/"],
+[class*="bg-indigo-50/"] {
+  background-color: rgb(14 165 233 / 15%);
+}
+
+.bg-violet-50,
+.bg-purple-50,
+[class*="bg-violet-50/"],
+[class*="bg-purple-50/"] {
+  background-color: rgb(139 92 246 / 15%);
+}
+
+.text-slate-900,
+.text-slate-800,
+.text-gray-900,
+.text-gray-800 {
+  color: #f8fafc;
+}
+
+.text-slate-700,
+.text-slate-600,
+.text-gray-700,
+.text-gray-600 {
+  color: #cbd5e1;
+}
+
+.text-slate-500,
+.text-slate-400,
+.text-gray-500,
+.text-gray-400 {
+  color: #94a3b8;
+}
+
+.text-emerald-900,
+.text-emerald-800,
+.text-emerald-700,
+.text-emerald-600 {
+  color: #34d399;
+}
+
+.text-rose-900,
+.text-rose-800,
+.text-rose-700,
+.text-rose-600,
+.text-red-900,
+.text-red-800,
+.text-red-700,
+.text-red-600 {
+  color: #fb7185;
+}
+
+.text-amber-900,
+.text-amber-800,
+.text-amber-700,
+.text-amber-600,
+.text-yellow-800,
+.text-yellow-700,
+.text-yellow-600 {
+  color: #fbbf24;
+}
+
+.text-blue-900,
+.text-blue-800,
+.text-blue-700,
+.text-blue-600,
+.text-sky-800,
+.text-sky-700,
+.text-sky-600 {
+  color: #38bdf8;
+}
+
+.text-violet-900,
+.text-violet-800,
+.text-violet-700,
+.text-violet-600,
+.text-purple-800,
+.text-purple-700,
+.text-purple-600 {
+  color: #c4b5fd;
+}
+
+.border-slate-50,
+.border-slate-100,
+.border-slate-200 {
+  border-color: rgb(71 85 105 / 80%);
+}
+
+.border-slate-300 {
+  border-color: #475569;
+}
+
+.border-emerald-100,
+.border-emerald-200 {
+  border-color: rgb(16 185 129 / 30%);
+}
+
+.border-rose-100,
+.border-rose-200,
+.border-red-100,
+.border-red-200 {
+  border-color: rgb(244 63 94 / 35%);
+}
+
+.border-amber-100,
+.border-amber-200,
+.border-yellow-100,
+.border-yellow-200 {
+  border-color: rgb(245 158 11 / 35%);
+}
+
+.border-blue-100,
+.border-blue-200,
+.border-sky-100,
+.border-sky-200 {
+  border-color: rgb(14 165 233 / 35%);
+}
+
+.border-violet-100,
+.border-violet-200,
+.border-purple-100,
+.border-purple-200 {
+  border-color: rgb(139 92 246 / 35%);
+}
+
+[class~="hover:bg-white"]:hover {
+  background-color: #334155;
+}
+
+[class~="hover:bg-slate-50"]:hover,
+[class~="hover:bg-slate-100"]:hover,
+[class~="hover:bg-slate-200"]:hover {
+  background-color: #334155;
+}
+
+[class~="hover:bg-emerald-50"]:hover,
+[class~="hover:bg-emerald-100"]:hover {
+  background-color: rgb(16 185 129 / 22%);
+}
+
+[class~="hover:bg-rose-50"]:hover,
+[class~="hover:bg-rose-100"]:hover,
+[class~="hover:bg-red-50"]:hover {
+  background-color: rgb(244 63 94 / 22%);
+}
+
+[class~="hover:bg-amber-50"]:hover,
+[class~="hover:bg-amber-100"]:hover {
+  background-color: rgb(245 158 11 / 22%);
+}
+
+[class~="hover:bg-blue-50"]:hover,
+[class~="hover:bg-sky-50"]:hover,
+[class~="hover:bg-violet-50"]:hover {
+  background-color: rgb(14 165 233 / 22%);
+}
+
+[class~="hover:text-slate-900"]:hover,
+[class~="hover:text-slate-800"]:hover {
+  color: #f8fafc;
+}
