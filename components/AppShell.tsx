@@ -133,7 +133,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
         .order('due_day', { ascending: true }),
       supabase
         .from('user_settings')
-        .select('*')
+        .select('cycle_start_day, budget_income_source')
         .eq('user_id', user.id),
     ]);
 
@@ -145,6 +145,41 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     if (debtRes.error) addToast('error', `Gagal memuat hutang dan piutang: ${debtRes.error.message}`);
     if (recurringBillRes.error) addToast('error', `Gagal memuat tagihan rutin: ${recurringBillRes.error.message}`);
     if (settingsRes.error) addToast('error', `Gagal memuat pengaturan pengguna: ${settingsRes.error.message}`);
+    else if (settingsRes.data?.[0]) {
+      try {
+        const settings = settingsRes.data[0];
+        const savedCycleStartDay = settings.cycle_start_day;
+        if (savedCycleStartDay !== null && savedCycleStartDay !== undefined) {
+          const parsedStartDay = Number(savedCycleStartDay);
+          if (
+            savedCycleStartDay === 'last' ||
+            (Number.isInteger(parsedStartDay) && parsedStartDay >= 1 && parsedStartDay <= 31)
+          ) {
+            window.localStorage.setItem(
+              'budget_cycle_start_day',
+              savedCycleStartDay === 'last' || parsedStartDay > 28
+                ? 'last'
+                : String(parsedStartDay)
+            );
+          } else {
+            addToast('error', 'Tanggal mulai siklus anggaran di Supabase tidak valid.');
+          }
+        }
+
+        const savedIncomeSource = settings.budget_income_source;
+        if (
+          savedIncomeSource === 'current' ||
+          savedIncomeSource === 'previous' ||
+          savedIncomeSource === 'end_of_month_salary'
+        ) {
+          window.localStorage.setItem('budget_income_source', savedIncomeSource);
+        }
+        window.dispatchEvent(new Event('budget-cycle-settings-changed'));
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : 'Gagal membaca pengaturan siklus anggaran.';
+        addToast('error', message);
+      }
+    }
 
     setAccounts((accRes.data as Account[]) ?? []);
     setCategories((catRes.data as Category[]) ?? []);

@@ -309,7 +309,31 @@ export function BudgetsView({
       const message = error instanceof Error ? error.message : 'Gagal menyimpan pengaturan siklus anggaran.';
       onToast('error', message);
     }
-  }, [budgetIncomeSource, cycleSettingsLoaded, cycleStartDay, onToast]);
+
+    const saveCycleSettings = async () => {
+      try {
+        const { error } = await supabase.from('user_settings').upsert(
+          {
+            user_id: userId,
+            cycle_start_day: cycleStartDay === 'last' ? 31 : cycleStartDay,
+            budget_income_source: budgetIncomeSource,
+          },
+          { onConflict: 'user_id' }
+        );
+        if (error) throw error;
+      } catch (error: unknown) {
+        onToast(
+          'error',
+          `Gagal menyimpan pengaturan siklus anggaran ke Supabase: ${getErrorMessage(
+            error,
+            'Terjadi kesalahan yang tidak diketahui.'
+          )}`
+        );
+      }
+    };
+
+    void saveCycleSettings();
+  }, [budgetIncomeSource, cycleSettingsLoaded, cycleStartDay, onToast, userId]);
 
   useEffect(() => {
     try {
