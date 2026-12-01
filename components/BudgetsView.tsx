@@ -53,6 +53,8 @@ interface BudgetsViewProps {
   transactions: Transaction[];
   budgets: Budget[];
   recurringBills: RecurringBill[];
+  cycleStartDay: BudgetCycleStartDay;
+  onSaveCycleStartDay: (startDay: BudgetCycleStartDay) => Promise<void>;
   onRefresh: () => Promise<void>;
   onNavigateToWallets: () => void;
   onToast: (type: 'success' | 'error', text: string) => void;
@@ -224,15 +226,21 @@ export function BudgetsView({
   transactions,
   budgets,
   recurringBills,
+  cycleStartDay: savedCycleStartDay,
+  onSaveCycleStartDay,
   onRefresh,
   onNavigateToWallets,
   onToast,
 }: BudgetsViewProps) {
-  const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthYear());
-  const [cycleStartDay, setCycleStartDay] = useState<BudgetCycleStartDay>(1);
+  const [selectedMonth, setSelectedMonth] = useState(() =>
+    getCurrentBudgetCycleMonth(savedCycleStartDay, new Date())
+  );
+  const [cycleStartDay, setCycleStartDay] = useState<BudgetCycleStartDay>(savedCycleStartDay);
   const [budgetIncomeSource, setBudgetIncomeSource] = useState<BudgetIncomeSource>('current');
   const [cycleSettingsLoaded, setCycleSettingsLoaded] = useState(false);
   const [cycleSettingsOpen, setCycleSettingsOpen] = useState(false);
+  const [isSavingCycleSettings, setIsSavingCycleSettings] = useState(false);
+  const [cycleSettingsError, setCycleSettingsError] = useState<string | null>(null);
   const [rolloverState, setRolloverState] = useState<{
     month: string;
     action: RolloverAction | null;
@@ -261,20 +269,13 @@ export function BudgetsView({
   const manualBudgetStorageKey = `monthly-budget-overrides:${userId}`;
 
   useEffect(() => {
+    setCycleStartDay(savedCycleStartDay);
+    setSelectedMonth(getCurrentBudgetCycleMonth(savedCycleStartDay, new Date()));
+    setCycleSettingsError(null);
+  }, [savedCycleStartDay]);
+
+  useEffect(() => {
     try {
-      const savedStartDay = window.localStorage.getItem('budget_cycle_start_day');
-      const parsedStartDay =
-        savedStartDay === 'last'
-          ? 'last'
-          : savedStartDay === null
-            ? 1
-            : Number(savedStartDay);
-      if (
-        parsedStartDay !== 'last' &&
-        (!Number.isInteger(parsedStartDay) || parsedStartDay < 1 || parsedStartDay > 31)
-      ) {
-        throw new Error('Tanggal mulai siklus anggaran tersimpan tidak valid.');
-      }
       const savedIncomeSource = window.localStorage.getItem('budget_income_source');
       if (
         savedIncomeSource !== null &&
@@ -285,14 +286,9 @@ export function BudgetsView({
         throw new Error('Sumber pemasukan anggaran tersimpan tidak valid.');
       }
       const savedSource = (savedIncomeSource ?? 'current') as BudgetIncomeSource;
-      const normalizedStartDay =
-        parsedStartDay === 'last' || parsedStartDay > 28 ? 'last' : parsedStartDay;
-      const activeStartDay = savedSource === 'end_of_month_salary' ? 1 : normalizedStartDay;
-      setCycleStartDay(activeStartDay);
       setBudgetIncomeSource(savedSource);
-      setSelectedMonth(getCurrentBudgetCycleMonth(activeStartDay, new Date()));
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Gagal membaca pengaturan siklus anggaran.';
+      const message = error instanceof Error ? error.message : 'Gagal membaca sumber pemasukan anggaran.';
       onToast('error', message);
     } finally {
       setCycleSettingsLoaded(true);
@@ -302,38 +298,13 @@ export function BudgetsView({
   useEffect(() => {
     if (!cycleSettingsLoaded) return;
     try {
-      window.localStorage.setItem('budget_cycle_start_day', String(cycleStartDay));
       window.localStorage.setItem('budget_income_source', budgetIncomeSource);
       window.dispatchEvent(new Event('budget-cycle-settings-changed'));
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Gagal menyimpan pengaturan siklus anggaran.';
+      const message = error instanceof Error ? error.message : 'Gagal menyimpan sumber pemasukan anggaran.';
       onToast('error', message);
     }
-
-    const saveCycleSettings = async () => {
-      try {
-        const { error } = await supabase.from('user_settings').upsert(
-          {
-            user_id: userId,
-            cycle_start_day: cycleStartDay === 'last' ? 31 : cycleStartDay,
-            budget_income_source: budgetIncomeSource,
-          },
-          { onConflict: 'user_id' }
-        );
-        if (error) throw error;
-      } catch (error: unknown) {
-        onToast(
-          'error',
-          `Gagal menyimpan pengaturan siklus anggaran ke Supabase: ${getErrorMessage(
-            error,
-            'Terjadi kesalahan yang tidak diketahui.'
-          )}`
-        );
-      }
-    };
-
-    void saveCycleSettings();
-  }, [budgetIncomeSource, cycleSettingsLoaded, cycleStartDay, onToast, userId]);
+  }, [budgetIncomeSource, cycleSettingsLoaded, onToast]);
 
   useEffect(() => {
     try {
@@ -1286,8 +1257,25 @@ export function BudgetsView({
   const cycleRangeLabel = formatCycleRangeLabel(cycleRange.startDate, cycleRange.endDate);
   const handleCycleStartDayChange = (nextDay: BudgetCycleStartDay) => {
     setCycleStartDay(nextDay);
+    setCycleSettingsError(null);
     if (nextDay !== 1 && budgetIncomeSource === 'end_of_month_salary') {
       setBudgetIncomeSource('current');
+    }
+  };
+  const handleSaveCycleStartDay = async () => {
+    setIsSavingCycleSettings(true);
+    setCycleSettingsError(null);
+    try {
+      await onSaveCycleStartDay(cycleStartDay);
+    } catch (error: unknown) {
+      setCycleSettingsError(
+        `Gagal menyimpan pengaturan siklus: ${getErrorMessage(
+          error,
+          'Terjadi kesalahan yang tidak diketahui.'
+        )}`
+      );
+    } finally {
+      setIsSavingCycleSettings(false);
     }
   };
 
@@ -1322,7 +1310,7 @@ export function BudgetsView({
                 className="inline-flex h-10 items-center gap-2 rounded-xl border border-white/[0.1] bg-slate-800 px-3 text-xs font-semibold text-slate-200 transition hover:bg-slate-700"
               >
                 <CalendarRange className="h-4 w-4 text-emerald-400" />
-                Siklus: {cycleStartDay === 'last' ? 'Akhir Bulan' : `Tgl ${cycleStartDay}`}
+                Siklus: {cycleStartDay === 31 ? 'Akhir Bulan' : `Tgl ${cycleStartDay}`}
               </button>
               {cycleSettingsOpen && (
                 <div className="absolute right-0 top-[calc(100%-0.5rem)] z-40 w-80 max-w-[calc(100vw-2rem)] space-y-3 rounded-2xl border border-white/[0.1] bg-slate-800 p-4 text-slate-100 shadow-2xl">
@@ -1351,7 +1339,7 @@ export function BudgetsView({
                         [1, 'Tgl 1'],
                         [25, 'Tgl 25'],
                         [28, 'Tgl 28'],
-                        ['last', 'Akhir Bln'],
+                        [31, 'Akhir Bln'],
                       ] as const).map(([day, label]) => {
                         const active = cycleStartDay === day;
                         return (
@@ -1359,7 +1347,7 @@ export function BudgetsView({
                             key={day}
                             type="button"
                             aria-pressed={active}
-                            aria-label={day === 'last' ? 'Akhir Bulan' : `Tanggal ${day}`}
+                            aria-label={day === 31 ? 'Akhir Bulan' : `Tanggal ${day}`}
                             onClick={() => handleCycleStartDayChange(day)}
                             className={`h-8 rounded-lg px-1 text-[11px] font-semibold transition ${
                               active
@@ -1394,10 +1382,10 @@ export function BudgetsView({
                       })}
                       <button
                         type="button"
-                        aria-pressed={cycleStartDay === 'last'}
-                        onClick={() => handleCycleStartDayChange('last')}
+                        aria-pressed={cycleStartDay === 31}
+                        onClick={() => handleCycleStartDayChange(31)}
                         className={`col-span-7 mt-1 h-8 rounded-lg text-xs font-medium transition ${
-                          cycleStartDay === 'last'
+                          cycleStartDay === 31
                             ? 'bg-emerald-500 font-semibold text-slate-950'
                             : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
                         }`}
@@ -1437,6 +1425,19 @@ export function BudgetsView({
                       </label>
                     ))}
                   </fieldset>
+                  {cycleSettingsError && (
+                    <p role="alert" className="text-xs font-medium text-rose-400">
+                      {cycleSettingsError}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveCycleStartDay()}
+                    disabled={isSavingCycleSettings}
+                    className="w-full rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {isSavingCycleSettings ? 'Menyimpan...' : 'Simpan Siklus'}
+                  </button>
                 </div>
               )}
             </div>

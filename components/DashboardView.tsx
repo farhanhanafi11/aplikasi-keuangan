@@ -49,6 +49,7 @@ interface DashboardViewProps {
   transactions: Transaction[];
   budgets: Budget[];
   savingsGoals: SavingsGoal[];
+  cycleStartDay: BudgetCycleStartDay;
   onAddTransaction: (presetDate?: string) => void;
   onNavigate: (tab: NavTab) => void;
   onToast: (type: 'success' | 'error', text: string) => void;
@@ -189,6 +190,7 @@ export function DashboardView({
   transactions,
   budgets,
   savingsGoals,
+  cycleStartDay,
   onAddTransaction,
   onNavigate,
   onToast,
@@ -196,30 +198,13 @@ export function DashboardView({
   isRefreshing,
 }: DashboardViewProps) {
   const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthYear());
-  const [cycleSettings, setCycleSettings] = useState<{
-    startDay: BudgetCycleStartDay;
-    incomeSource: BudgetIncomeSource;
-  }>({ startDay: 1, incomeSource: 'current' });
+  const [budgetIncomeSource, setBudgetIncomeSource] = useState<BudgetIncomeSource>('current');
   const [hideBalances, setHideBalances] = useState(false);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
 
   useEffect(() => {
     const readCycleSettings = () => {
       try {
-        const savedStartDay = window.localStorage.getItem('budget_cycle_start_day');
-        const parsedStartDay =
-          savedStartDay === 'last'
-            ? 'last'
-            : savedStartDay === null
-              ? 1
-              : Number(savedStartDay);
-        if (
-          parsedStartDay !== 'last' &&
-          (!Number.isInteger(parsedStartDay) || parsedStartDay < 1 || parsedStartDay > 31)
-        ) {
-          throw new Error('Tanggal mulai siklus anggaran tersimpan tidak valid.');
-        }
-
         const savedIncomeSource = window.localStorage.getItem('budget_income_source');
         if (
           savedIncomeSource !== null &&
@@ -231,12 +216,7 @@ export function DashboardView({
         }
 
         const incomeSource = (savedIncomeSource ?? 'current') as BudgetIncomeSource;
-        const normalizedStartDay =
-          parsedStartDay === 'last' || parsedStartDay > 28 ? 'last' : parsedStartDay;
-        setCycleSettings({
-          startDay: incomeSource === 'end_of_month_salary' ? 1 : normalizedStartDay,
-          incomeSource,
-        });
+        setBudgetIncomeSource(incomeSource);
       } catch (error: unknown) {
         const message =
           error instanceof Error ? error.message : 'Gagal membaca pengaturan siklus anggaran.';
@@ -246,7 +226,6 @@ export function DashboardView({
     const handleStorage = (event: StorageEvent) => {
       if (
         event.key === null ||
-        event.key === 'budget_cycle_start_day' ||
         event.key === 'budget_income_source'
       ) {
         readCycleSettings();
@@ -266,10 +245,10 @@ export function DashboardView({
   const currentMonth = getCurrentMonthYear();
   const daysInSelectedMonth = getDaysInMonth(selectedMonth);
   const today = new Date();
-  const activeCycleMonth = getCurrentBudgetCycleMonth(cycleSettings.startDay, today);
+  const activeCycleMonth = getCurrentBudgetCycleMonth(cycleStartDay, today);
   const cycleRange = useMemo(
-    () => getBudgetCycleRange(activeCycleMonth, cycleSettings.startDay),
-    [activeCycleMonth, cycleSettings.startDay]
+    () => getBudgetCycleRange(activeCycleMonth, cycleStartDay),
+    [activeCycleMonth, cycleStartDay]
   );
   const cycleRangeLabel = formatCycleRangeLabel(cycleRange);
   const periodStart = new Date(`${cycleRange.startDate}T00:00:00`);
@@ -372,9 +351,9 @@ export function DashboardView({
         return sum;
       }, 0);
 
-    if (cycleSettings.incomeSource === 'current') return monthlyMetrics.income;
-    if (cycleSettings.incomeSource === 'previous') {
-      return incomeInRange(getBudgetCycleRange(shiftMonth(activeCycleMonth, -1), cycleSettings.startDay));
+    if (budgetIncomeSource === 'current') return monthlyMetrics.income;
+    if (budgetIncomeSource === 'previous') {
+      return incomeInRange(getBudgetCycleRange(shiftMonth(activeCycleMonth, -1), cycleStartDay));
     }
 
     const previousMonth = shiftMonth(activeCycleMonth, -1);
@@ -388,8 +367,8 @@ export function DashboardView({
     }, 0);
   }, [
     activeCycleMonth,
-    cycleSettings.incomeSource,
-    cycleSettings.startDay,
+    budgetIncomeSource,
+    cycleStartDay,
     monthlyMetrics.income,
     transactions,
   ]);

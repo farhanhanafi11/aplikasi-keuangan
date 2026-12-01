@@ -14,7 +14,20 @@ export interface BudgetCycleRange {
   endDate: string;
 }
 
-export type BudgetCycleStartDay = number | 'last';
+export type BudgetCycleStartDay = number;
+
+export function normalizeBudgetCycleStartDay(value: unknown): BudgetCycleStartDay {
+  const startDay =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim() !== ''
+        ? Number(value)
+        : Number.NaN;
+  if (Number.isInteger(startDay) && ((startDay >= 1 && startDay <= 28) || startDay === 31)) {
+    return startDay;
+  }
+  throw new Error('Tanggal mulai siklus anggaran harus berupa angka 1–28 atau 31.');
+}
 
 function formatLocalDate(date: Date): string {
   const year = date.getFullYear();
@@ -28,24 +41,17 @@ export function getBudgetCycleRange(
   startDay: BudgetCycleStartDay
 ): BudgetCycleRange {
   const [year, month] = monthValue.split('-').map(Number);
-  if (startDay === 'last') {
-    const previousMonthLastDay = new Date(year, month - 1, 0).getDate();
-    const currentMonthLastDay = new Date(year, month, 0).getDate();
-    return {
-      startDate: formatLocalDate(new Date(year, month - 2, previousMonthLastDay)),
-      endDate: formatLocalDate(new Date(year, month - 1, currentMonthLastDay - 1)),
-    };
-  }
-
-  const safeStartDay = Math.min(31, Math.max(1, Math.trunc(startDay) || 1));
+  const safeStartDay = normalizeBudgetCycleStartDay(startDay);
   const previousMonthLastDay = new Date(year, month - 1, 0).getDate();
   const currentMonthLastDay = new Date(year, month, 0).getDate();
+  const previousMonthStartDay = Math.min(safeStartDay, previousMonthLastDay);
+  const currentMonthStartDay = Math.min(safeStartDay, currentMonthLastDay);
   const startDate =
     safeStartDay === 1
       ? new Date(year, month - 1, 1)
-      : new Date(year, month - 2, Math.min(safeStartDay, previousMonthLastDay));
+      : new Date(year, month - 2, previousMonthStartDay);
   const endDay =
-    safeStartDay === 1 ? currentMonthLastDay : Math.min(safeStartDay - 1, currentMonthLastDay);
+    safeStartDay === 1 ? currentMonthLastDay : currentMonthStartDay - 1;
   const endDate = new Date(year, month - 1, endDay);
   return { startDate: formatLocalDate(startDate), endDate: formatLocalDate(endDate) };
 }

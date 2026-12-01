@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   BarChart3,
   TrendingDown,
@@ -36,7 +36,7 @@ interface AnalysisViewProps {
   categories: Category[];
   transactions: Transaction[];
   debts: Debt[];
-  onToast: (type: 'success' | 'error', text: string) => void;
+  cycleStartDay: BudgetCycleStartDay;
 }
 
 type AnalysisCycleCount = 3 | 6 | 12;
@@ -139,17 +139,6 @@ function formatCycleRangeLabel(range: BudgetCycleRange): string {
   ).format(end)}`;
 }
 
-function getStoredCycleStartDay(): BudgetCycleStartDay {
-  const storedValue = window.localStorage.getItem('budget_cycle_start_day');
-  if (storedValue === 'last') return 'last';
-  if (storedValue === null) return 1;
-  const parsedValue = Number(storedValue);
-  if (!Number.isInteger(parsedValue) || parsedValue < 1 || parsedValue > 31) {
-    throw new Error('Tanggal mulai siklus anggaran tersimpan tidak valid.');
-  }
-  return parsedValue > 28 ? 'last' : parsedValue;
-}
-
 function getPercentChange(current: number, previous: number): number | null {
   if (previous === 0) return current === 0 ? 0 : null;
   return ((current - previous) / Math.abs(previous)) * 100;
@@ -160,34 +149,10 @@ export function AnalysisView({
   categories,
   transactions,
   debts,
-  onToast,
+  cycleStartDay,
 }: AnalysisViewProps) {
   const [cycleCount, setCycleCount] = useState<AnalysisCycleCount>(6);
-  const [cycleStartDay, setCycleStartDay] = useState<BudgetCycleStartDay>(1);
   const [selectedCycleKey, setSelectedCycleKey] = useState<string | null>(null);
-
-  useEffect(() => {
-    const readCycleStartDay = () => {
-      try {
-        setCycleStartDay(getStoredCycleStartDay());
-      } catch (error: unknown) {
-        const message =
-          error instanceof Error ? error.message : 'Gagal membaca pengaturan siklus anggaran.';
-        onToast('error', message);
-      }
-    };
-    const handleStorage = (event: StorageEvent) => {
-      if (event.key === null || event.key === 'budget_cycle_start_day') readCycleStartDay();
-    };
-
-    readCycleStartDay();
-    window.addEventListener('storage', handleStorage);
-    window.addEventListener('budget-cycle-settings-changed', readCycleStartDay);
-    return () => {
-      window.removeEventListener('storage', handleStorage);
-      window.removeEventListener('budget-cycle-settings-changed', readCycleStartDay);
-    };
-  }, [onToast]);
 
   const today = new Date();
   const todayDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;

@@ -34,6 +34,10 @@ import type {
   Transaction,
   TransactionType,
 } from '@/types/finance';
+import {
+  normalizeBudgetCycleStartDay,
+  type BudgetCycleStartDay,
+} from '@/lib/transactionUtils';
 import { DashboardView } from './DashboardView';
 import { WalletsView } from './WalletsView';
 import { BudgetsView } from './BudgetsView';
@@ -63,6 +67,7 @@ const NAV_ITEMS: { id: NavTab; label: string; shortLabel: string; icon: typeof L
 export function AppShell({ user, onLogout }: AppShellProps) {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [dataLoading, setDataLoading] = useState(true);
+  const [cycleStartDay, setCycleStartDay] = useState<BudgetCycleStartDay>(1);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [pullDistance, setPullDistance] = useState(0);
   const pullStartY = useRef<number | null>(null);
@@ -133,8 +138,9 @@ export function AppShell({ user, onLogout }: AppShellProps) {
         .order('due_day', { ascending: true }),
       supabase
         .from('user_settings')
-        .select('cycle_start_day, budget_income_source')
-        .eq('user_id', user.id),
+        .select('cycle_start_day')
+        .eq('user_id', user.id)
+        .maybeSingle(),
     ]);
 
     if (accRes.error) addToast('error', `Gagal memuat dompet: ${accRes.error.message}`);
@@ -145,35 +151,13 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     if (debtRes.error) addToast('error', `Gagal memuat hutang dan piutang: ${debtRes.error.message}`);
     if (recurringBillRes.error) addToast('error', `Gagal memuat tagihan rutin: ${recurringBillRes.error.message}`);
     if (settingsRes.error) addToast('error', `Gagal memuat pengaturan pengguna: ${settingsRes.error.message}`);
-    else if (settingsRes.data?.[0]) {
+    else {
       try {
-        const settings = settingsRes.data[0];
-        const savedCycleStartDay = settings.cycle_start_day;
-        if (savedCycleStartDay !== null && savedCycleStartDay !== undefined) {
-          const parsedStartDay = Number(savedCycleStartDay);
-          if (
-            savedCycleStartDay === 'last' ||
-            (Number.isInteger(parsedStartDay) && parsedStartDay >= 1 && parsedStartDay <= 31)
-          ) {
-            window.localStorage.setItem(
-              'budget_cycle_start_day',
-              savedCycleStartDay === 'last' || parsedStartDay > 28
-                ? 'last'
-                : String(parsedStartDay)
-            );
-          } else {
-            addToast('error', 'Tanggal mulai siklus anggaran di Supabase tidak valid.');
-          }
-        }
-
-        const savedIncomeSource = settings.budget_income_source;
-        if (
-          savedIncomeSource === 'current' ||
-          savedIncomeSource === 'previous' ||
-          savedIncomeSource === 'end_of_month_salary'
-        ) {
-          window.localStorage.setItem('budget_income_source', savedIncomeSource);
-        }
+        const nextStartDay = settingsRes.data
+          ? normalizeBudgetCycleStartDay(settingsRes.data.cycle_start_day)
+          : 1;
+        setCycleStartDay(nextStartDay);
+        window.localStorage.setItem('budget_cycle_start_day', String(nextStartDay));
         window.dispatchEvent(new Event('budget-cycle-settings-changed'));
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : 'Gagal membaca pengaturan siklus anggaran.';
@@ -190,6 +174,39 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     setRecurringBills((recurringBillRes.data as RecurringBill[]) ?? []);
     setDataLoading(false);
   }, [user.id, addToast]);
+
+  const saveCycleStartDay = useCallback(
+    async (nextStartDay: BudgetCycleStartDay) => {
+      const validatedStartDay = normalizeBudgetCycleStartDay(nextStartDay);
+      const { error } = await supabase.from('user_settings').upsert(
+        {
+          user_id: user.id,
+          cycle_start_day: validatedStartDay,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id' }
+      );
+      if (error) {
+        addToast('error', `Gagal menyimpan siklus anggaran: ${error.message}`);
+        throw new Error(error.message);
+      }
+
+      setCycleStartDay(validatedStartDay);
+      let localCacheUpdated = true;
+      try {
+        window.localStorage.setItem('budget_cycle_start_day', String(validatedStartDay));
+        window.dispatchEvent(new Event('budget-cycle-settings-changed'));
+      } catch (error: unknown) {
+        localCacheUpdated = false;
+        const message = error instanceof Error ? error.message : 'Gagal memperbarui cache pengaturan lokal.';
+        addToast('error', message);
+      }
+      if (localCacheUpdated) {
+        addToast('success', 'Pengaturan siklus anggaran berhasil disimpan.');
+      }
+    },
+    [user.id, addToast]
+  );
 
   const refreshData = useCallback(async () => {
     if (refreshInProgressRef.current) return;
@@ -458,6 +475,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                   transactions={transactions}
                   budgets={budgets}
                   savingsGoals={savingsGoals}
+                  cycleStartDay={cycleStartDay}
                   onAddTransaction={handleOpenAddTx}
                   onNavigate={setActiveTab}
                   onToast={addToast}
@@ -471,7 +489,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                   categories={categories}
                   transactions={transactions}
                   debts={debts}
-                  onToast={addToast}
+                  cycleStartDay={cycleStartDay}
                 />
               )}
               {activeTab === 'wallets' && (
@@ -498,6 +516,8 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                   transactions={transactions}
                   budgets={budgets}
                   recurringBills={recurringBills}
+                  cycleStartDay={cycleStartDay}
+                  onSaveCycleStartDay={saveCycleStartDay}
                   onRefresh={refreshData}
                   onNavigateToWallets={() => setActiveTab('wallets')}
                   onToast={addToast}
