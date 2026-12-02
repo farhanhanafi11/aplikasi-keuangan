@@ -162,8 +162,8 @@ export function AnalysisView({
     [categories]
   );
   const analysis = useMemo(() => {
-    const cycles: CycleSummary[] = Array.from({ length: cycleCount }, (_, index) => {
-      const monthOffset = cycleCount - index - 1;
+    const allCycles: CycleSummary[] = Array.from({ length: 13 }, (_, index) => {
+      const monthOffset = 12 - index;
       const key = shiftMonth(activeCycleKey, -monthOffset);
       return {
         key,
@@ -176,13 +176,11 @@ export function AnalysisView({
         categoryTotals: new Map<string, number>(),
       };
     });
-    const categoryTotals = new Map<string, number>();
-
     for (const transaction of transactions) {
       if (isTransferTransaction(transaction)) continue;
       if (transaction.type !== 'income' && transaction.type !== 'expense') continue;
       const transactionDate = transaction.date.slice(0, 10);
-      const cycle = cycles.find(
+      const cycle = allCycles.find(
         (candidate) =>
           transactionDate >= candidate.range.startDate &&
           transactionDate <= candidate.range.endDate
@@ -196,7 +194,6 @@ export function AnalysisView({
       } else {
         cycle.expense += amount;
         const categoryId = transaction.category_id ?? '__uncategorized__';
-        categoryTotals.set(categoryId, (categoryTotals.get(categoryId) ?? 0) + amount);
         cycle.categoryTotals.set(
           categoryId,
           (cycle.categoryTotals.get(categoryId) ?? 0) + amount
@@ -213,8 +210,20 @@ export function AnalysisView({
       }
     }
 
+    const cycles = allCycles.slice(-cycleCount);
     const activeCycles = cycles.filter((cycle) => cycle.transactionCount > 0);
-    const completedCycles = activeCycles.filter((cycle) => cycle.key !== activeCycleKey);
+    const completedCycles = allCycles
+      .filter(
+        (cycle) =>
+          cycle.range.endDate < todayDate && cycle.transactionCount > 0
+      )
+      .slice(-cycleCount);
+    const categoryTotals = new Map<string, number>();
+    for (const cycle of activeCycles) {
+      for (const [id, amount] of cycle.categoryTotals) {
+        categoryTotals.set(id, (categoryTotals.get(id) ?? 0) + amount);
+      }
+    }
     const totalIncome = activeCycles.reduce((sum, cycle) => sum + cycle.income, 0);
     const totalExpense = activeCycles.reduce((sum, cycle) => sum + cycle.expense, 0);
     const completedIncome = completedCycles.reduce((sum, cycle) => sum + cycle.income, 0);
@@ -283,7 +292,7 @@ export function AnalysisView({
       previousCompletedCycle,
       categories: categoriesByExpense,
     };
-  }, [activeCycleKey, categoryById, cycleCount, cycleStartDay, transactions]);
+  }, [activeCycleKey, categoryById, cycleCount, cycleStartDay, todayDate, transactions]);
 
   const activeDebts = debts.filter((debt) => debt.status === 'active');
   const totalReceivable = activeDebts
@@ -478,7 +487,9 @@ export function AnalysisView({
                 : `${emergencyFundMonths.toFixed(1)} Bulan`}
             </p>
             <p className="mt-1 text-xs text-slate-400">
-              Saldo seluruh dompet ÷ rata-rata kebutuhan per siklus selesai
+              Kas {formatRupiah(totalAccountBalance)} ÷ Kebutuhan{' '}
+              {formatRupiah(analysis.averageNeedsExpense)}/siklus (
+              {analysis.completedCycleCount} siklus selesai)
             </p>
             <p
               className={`mt-3 text-xs font-semibold ${

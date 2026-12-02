@@ -17,7 +17,13 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { formatRupiah } from '@/lib/format';
-import { isTransferTransaction } from '@/lib/transactionUtils';
+import {
+  getBudgetCycleRange,
+  getCurrentBudgetCycleMonth,
+  isTransferTransaction,
+  shiftMonth,
+  type BudgetCycleStartDay,
+} from '@/lib/transactionUtils';
 import type {
   Account,
   HouseholdAsset,
@@ -31,6 +37,7 @@ interface AssetsDashboardSectionProps {
   userId: string;
   accounts: Account[];
   transactions: Transaction[];
+  cycleStartDay: BudgetCycleStartDay;
   onToast: (type: 'success' | 'error', text: string) => void;
 }
 
@@ -109,6 +116,7 @@ export function AssetsDashboardSection({
   userId,
   accounts,
   transactions,
+  cycleStartDay,
   onToast,
 }: AssetsDashboardSectionProps) {
   const [assets, setAssets] = useState<HouseholdAsset[]>([]);
@@ -164,22 +172,47 @@ export function AssetsDashboardSection({
     return grouped;
   }, [assets]);
 
-  const monthlyExpenseAverage = useMemo(() => {
-    const monthlyTotals = new Map<string, number>();
+  const completedExpenseAverage = useMemo(() => {
+    const today = new Date();
+    const todayDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    const currentCycleMonth = getCurrentBudgetCycleMonth(cycleStartDay, today);
+    const cycles = Array.from({ length: 13 }, (_, index) => {
+      const key = shiftMonth(currentCycleMonth, index - 12);
+      return {
+        range: getBudgetCycleRange(key, cycleStartDay),
+        expense: 0,
+        transactionCount: 0,
+      };
+    });
+
     for (const transaction of transactions) {
-      if (transaction.type !== 'expense' || isTransferTransaction(transaction)) continue;
-      const month = transaction.date.slice(0, 7);
-      monthlyTotals.set(
-        month,
-        (monthlyTotals.get(month) ?? 0) + Number(transaction.amount || 0)
+      if (isTransferTransaction(transaction)) continue;
+      if (transaction.type !== 'expense' && transaction.type !== 'income') continue;
+      const transactionDate = transaction.date.slice(0, 10);
+      const cycle = cycles.find(
+        (candidate) =>
+          transactionDate >= candidate.range.startDate &&
+          transactionDate <= candidate.range.endDate
       );
+      if (!cycle) continue;
+
+      cycle.transactionCount += 1;
+      if (transaction.type === 'expense') {
+        cycle.expense += Number(transaction.amount || 0);
+      }
     }
-    const values = Array.from(monthlyTotals.values());
+    const completedCycles = cycles
+      .filter(
+        (cycle) =>
+          cycle.range.endDate < todayDate && cycle.transactionCount > 0
+      )
+      .slice(-3);
+    const totalExpense = completedCycles.reduce((sum, cycle) => sum + cycle.expense, 0);
     return {
-      amount: values.length ? values.reduce((sum, amount) => sum + amount, 0) / values.length : 0,
-      months: values.length,
+      amount: completedCycles.length ? totalExpense / completedCycles.length : 0,
+      cycles: completedCycles.length,
     };
-  }, [transactions]);
+  }, [cycleStartDay, transactions]);
 
   const groupTotals = useMemo(() => {
     const sumGroup = (group: HouseholdAssetClass) =>
@@ -195,7 +228,9 @@ export function AssetsDashboardSection({
   const totalAssets = groupTotals.liquid + groupTotals.investment + groupTotals.fixed;
   const netWorth = totalAssets - groupTotals.liability;
   const liquidityMonths =
-    monthlyExpenseAverage.amount > 0 ? groupTotals.liquid / monthlyExpenseAverage.amount : 0;
+    completedExpenseAverage.amount > 0
+      ? groupTotals.liquid / completedExpenseAverage.amount
+      : 0;
   const productiveRatio = netWorth > 0 ? (groupTotals.investment / netWorth) * 100 : 0;
   const debtRatio =
     totalAssets > 0
@@ -311,10 +346,7 @@ export function AssetsDashboardSection({
     {
       title: 'Rasio Likuiditas (Dana Darurat)',
       value: `${liquidityMonths.toFixed(1)} Bulan`,
-      detail:
-        monthlyExpenseAverage.months > 0
-          ? `Rata-rata dari ${monthlyExpenseAverage.months} bulan tercatat`
-          : 'Belum ada data pengeluaran bulanan',
+      detail: `Likuid ${displayAmount(groupTotals.liquid)} ÷ Pengeluaran ${displayAmount(completedExpenseAverage.amount)}/siklus (${completedExpenseAverage.cycles} siklus selesai)`,
       status:
         liquidityMonths >= 6
           ? 'Ideal Keluarga'
