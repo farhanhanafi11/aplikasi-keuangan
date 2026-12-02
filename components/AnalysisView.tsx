@@ -3,6 +3,8 @@
 import { useMemo, useState } from 'react';
 import {
   BarChart3,
+  ChevronLeft,
+  ChevronRight,
   TrendingDown,
   TrendingUp,
   Wallet,
@@ -39,7 +41,7 @@ interface AnalysisViewProps {
   cycleStartDay: BudgetCycleStartDay;
 }
 
-type AnalysisCycleCount = 3 | 6 | 12;
+type AnalysisCycleCount = 1 | 3 | 6 | 12;
 
 interface CycleSummary {
   key: string;
@@ -162,10 +164,24 @@ export function AnalysisView({
     [categories]
   );
   const analysis = useMemo(() => {
-    const allCycles: CycleSummary[] = Array.from({ length: 13 }, (_, index) => {
-      const monthOffset = 12 - index;
-      const key = shiftMonth(activeCycleKey, -monthOffset);
-      return {
+    const recordedCycleKeys = transactions
+      .filter(
+        (transaction) =>
+          !isTransferTransaction(transaction) &&
+          (transaction.type === 'income' || transaction.type === 'expense')
+      )
+      .map((transaction) =>
+        getCurrentBudgetCycleMonth(
+          cycleStartDay,
+          new Date(`${transaction.date.slice(0, 10)}T00:00:00`)
+        )
+      )
+      .filter((key) => key <= activeCycleKey)
+      .sort();
+    const firstCycleKey = recordedCycleKeys[0] ?? activeCycleKey;
+    const allCycles: CycleSummary[] = [];
+    for (let key = activeCycleKey; key >= firstCycleKey; key = shiftMonth(key, -1)) {
+      allCycles.push({
         key,
         range: getBudgetCycleRange(key, cycleStartDay),
         income: 0,
@@ -174,8 +190,9 @@ export function AnalysisView({
         needsExpense: 0,
         wantsExpense: 0,
         categoryTotals: new Map<string, number>(),
-      };
-    });
+      });
+    }
+    allCycles.reverse();
     for (const transaction of transactions) {
       if (isTransferTransaction(transaction)) continue;
       if (transaction.type !== 'income' && transaction.type !== 'expense') continue;
@@ -210,14 +227,20 @@ export function AnalysisView({
       }
     }
 
-    const cycles = allCycles.slice(-cycleCount);
+    const cycles = allCycles.slice(-(cycleCount === 1 ? 12 : cycleCount));
     const activeCycles = cycles.filter((cycle) => cycle.transactionCount > 0);
-    const completedCycles = allCycles
+    const rangeCompletedCycles = allCycles
       .filter(
         (cycle) =>
           cycle.range.endDate < todayDate && cycle.transactionCount > 0
       )
       .slice(-cycleCount);
+    const diagnosticCycles = allCycles
+      .filter(
+        (cycle) =>
+          cycle.range.endDate < todayDate && cycle.transactionCount > 0
+      )
+      .slice(-3);
     const categoryTotals = new Map<string, number>();
     for (const cycle of activeCycles) {
       for (const [id, amount] of cycle.categoryTotals) {
@@ -226,20 +249,23 @@ export function AnalysisView({
     }
     const totalIncome = activeCycles.reduce((sum, cycle) => sum + cycle.income, 0);
     const totalExpense = activeCycles.reduce((sum, cycle) => sum + cycle.expense, 0);
-    const completedIncome = completedCycles.reduce((sum, cycle) => sum + cycle.income, 0);
-    const completedExpense = completedCycles.reduce((sum, cycle) => sum + cycle.expense, 0);
-    const completedCycleDivisor = completedCycles.length || 1;
+    const rangeIncome = rangeCompletedCycles.reduce((sum, cycle) => sum + cycle.income, 0);
+    const rangeExpense = rangeCompletedCycles.reduce((sum, cycle) => sum + cycle.expense, 0);
+    const rangeCycleDivisor = rangeCompletedCycles.length || 1;
+    const diagnosticIncome = diagnosticCycles.reduce((sum, cycle) => sum + cycle.income, 0);
+    const diagnosticExpense = diagnosticCycles.reduce((sum, cycle) => sum + cycle.expense, 0);
+    const diagnosticCycleDivisor = diagnosticCycles.length || 1;
     const categoriesByExpense = summarizeCategories(
       categoryTotals,
       categoryById,
       totalExpense,
       activeCycles.length || 1
     );
-    const completedNeedsExpense = completedCycles.reduce(
+    const completedNeedsExpense = diagnosticCycles.reduce(
       (sum, cycle) => sum + cycle.needsExpense,
       0
     );
-    const completedOtherExpense = completedCycles.reduce(
+    const completedOtherExpense = diagnosticCycles.reduce(
       (sum, cycle) =>
         sum +
         Array.from(cycle.categoryTotals.entries()).reduce((categorySum, [id, amount]) => {
@@ -249,7 +275,7 @@ export function AnalysisView({
       0
     );
     const completedCategoryTotals = new Map<string, number>();
-    for (const cycle of completedCycles) {
+    for (const cycle of diagnosticCycles) {
       for (const [id, amount] of cycle.categoryTotals) {
         completedCategoryTotals.set(id, (completedCategoryTotals.get(id) ?? 0) + amount);
       }
@@ -263,33 +289,43 @@ export function AnalysisView({
     );
 
     const latestCycle = cycles[cycles.length - 1] ?? null;
-    const latestCompletedCycle = completedCycles[completedCycles.length - 1] ?? null;
-    const previousCompletedCycle = completedCycles[completedCycles.length - 2] ?? null;
-    const averageIncome = completedIncome / completedCycleDivisor;
-    const averageExpense = completedExpense / completedCycleDivisor;
-    const averageNetSavings = (completedIncome - completedExpense) / completedCycleDivisor;
+    const latestCompletedCycle = rangeCompletedCycles[rangeCompletedCycles.length - 1] ?? null;
+    const previousCompletedCycle = rangeCompletedCycles[rangeCompletedCycles.length - 2] ?? null;
+    const latestCompletedPeriod =
+      allCycles
+        .filter((cycle) => cycle.range.endDate < todayDate)
+        .slice(-1)[0] ?? null;
+    const averageIncome = rangeIncome / rangeCycleDivisor;
+    const averageExpense = rangeExpense / rangeCycleDivisor;
+    const averageNetSavings = (rangeIncome - rangeExpense) / rangeCycleDivisor;
 
     return {
       cycles,
+      allCycles,
       activeCycleCount: activeCycles.length,
-      completedCycleCount: completedCycles.length,
+      completedCycleCount: diagnosticCycles.length,
       totalIncome,
       totalExpense,
-      completedIncome,
-      completedExpense,
+      completedIncome: rangeIncome,
+      completedExpense: diagnosticExpense,
+      diagnosticIncome,
+      diagnosticExpense,
+      diagnosticAverageIncome: diagnosticIncome / diagnosticCycleDivisor,
+      rangeCycleCount: rangeCompletedCycles.length,
       averageIncome,
       averageExpense,
       averageNetSavings,
       savingsRate:
-        completedIncome > 0
-          ? ((completedIncome - completedExpense) / completedIncome) * 100
+        rangeIncome > 0
+          ? ((rangeIncome - rangeExpense) / rangeIncome) * 100
           : 0,
-      averageNeedsExpense: completedNeedsExpense / completedCycleDivisor,
+      averageNeedsExpense: completedNeedsExpense / diagnosticCycleDivisor,
       completedOtherExpense,
       completedCategorizedExpense,
       latestCycle,
       latestCompletedCycle,
       previousCompletedCycle,
+      latestCompletedPeriod,
       categories: categoriesByExpense,
     };
   }, [activeCycleKey, categoryById, cycleCount, cycleStartDay, todayDate, transactions]);
@@ -351,8 +387,8 @@ export function AnalysisView({
       ? totalAccountBalance / analysis.averageNeedsExpense
       : null;
   const debtServiceRatio =
-    analysis.averageIncome > 0
-      ? (totalPayable / analysis.averageIncome) * 100
+    analysis.diagnosticAverageIncome > 0
+      ? (totalPayable / analysis.diagnosticAverageIncome) * 100
       : null;
   const otherExpenseShare =
     analysis.completedExpense > 0
@@ -404,18 +440,57 @@ export function AnalysisView({
   const needsAndWantsTotal = latestNeeds + latestWants;
   const needsShare = needsAndWantsTotal > 0 ? (latestNeeds / needsAndWantsTotal) * 100 : 0;
   const wantsShare = needsAndWantsTotal > 0 ? (latestWants / needsAndWantsTotal) * 100 : 0;
+  const activeCycle = analysis.allCycles.find((cycle) => cycle.key === activeCycleKey) ?? null;
+  const defaultSingleCycle = analysis.latestCompletedPeriod ?? activeCycle;
   const selectedCycle =
-    analysis.cycles.find((cycle) => cycle.key === selectedCycleKey) ?? null;
+    analysis.allCycles.find((cycle) => cycle.key === selectedCycleKey) ??
+    (cycleCount === 1 ? defaultSingleCycle : null);
+  const selectedCycleIndex = selectedCycle
+    ? analysis.allCycles.findIndex((cycle) => cycle.key === selectedCycle.key)
+    : -1;
+  const previousSelectedCycle =
+    selectedCycleIndex > 0 ? analysis.allCycles[selectedCycleIndex - 1] : null;
+  const isCurrentCycle =
+    selectedCycle !== null &&
+    todayDate >= selectedCycle.range.startDate &&
+    todayDate <= selectedCycle.range.endDate;
+  const singleCycleIncome = selectedCycle?.income ?? 0;
+  const singleCycleExpense = selectedCycle?.expense ?? 0;
+  const singleCycleNetSavings = singleCycleIncome - singleCycleExpense;
+  const singleCycleSavingsRate =
+    singleCycleIncome > 0 ? (singleCycleNetSavings / singleCycleIncome) * 100 : 0;
+  const previousCycleSavingsRate =
+    previousSelectedCycle && previousSelectedCycle.income > 0
+      ? ((previousSelectedCycle.income - previousSelectedCycle.expense) /
+          previousSelectedCycle.income) *
+        100
+      : 0;
+  const selectedIncomeChange = previousSelectedCycle
+    ? getPercentChange(singleCycleIncome, previousSelectedCycle.income)
+    : null;
+  const selectedExpenseChange = previousSelectedCycle
+    ? getPercentChange(singleCycleExpense, previousSelectedCycle.expense)
+    : null;
+  const selectedSavingsChange = previousSelectedCycle
+    ? getPercentChange(
+        singleCycleNetSavings,
+        previousSelectedCycle.income - previousSelectedCycle.expense
+      )
+    : null;
+  const selectedSavingsRateChange = previousSelectedCycle
+    ? getPercentChange(singleCycleSavingsRate, previousCycleSavingsRate)
+    : null;
   const visibleCategories = selectedCycle
     ? summarizeCategories(selectedCycle.categoryTotals, categoryById, selectedCycle.expense, 1)
     : analysis.categories;
-  const chartData = analysis.cycles.map((cycle) => ({
+  const chartCycles = cycleCount === 1 ? analysis.allCycles : analysis.cycles;
+  const chartData = chartCycles.map((cycle) => ({
     key: cycle.key,
     income: cycle.income,
     expense: cycle.expense,
   }));
   const cycleLabels = new Map(
-    analysis.cycles.map((cycle) => [cycle.key, formatCycleRangeLabel(cycle.range)])
+    analysis.allCycles.map((cycle) => [cycle.key, formatCycleRangeLabel(cycle.range)])
   );
   const dateRangeLabel =
     analysis.cycles.length > 0
@@ -439,6 +514,19 @@ export function AnalysisView({
       </p>
     );
   };
+  const renderSelectedChange = (change: number | null, positiveIsGood: boolean) => {
+    if (isCurrentCycle) {
+      return (
+        <p className="mt-2 text-[11px] text-slate-500">
+          Perbandingan muncul setelah siklus selesai
+        </p>
+      );
+    }
+    if (!previousSelectedCycle) {
+      return <p className="mt-2 text-[11px] text-slate-500">Siklus awal pencatatan</p>;
+    }
+    return renderChange(change, positiveIsGood);
+  };
 
   return (
     <div className="space-y-6">
@@ -455,17 +543,72 @@ export function AnalysisView({
             {dateRangeLabel} · {accounts.length} dompet · {analysis.activeCycleCount} siklus dengan transaksi
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold text-slate-400">Rentang</span>
           <select
             value={cycleCount}
-            onChange={(event) => setCycleCount(Number(event.target.value) as AnalysisCycleCount)}
+            onChange={(event) => {
+              const nextCycleCount = Number(event.target.value);
+              if (
+                nextCycleCount !== 1 &&
+                nextCycleCount !== 3 &&
+                nextCycleCount !== 6 &&
+                nextCycleCount !== 12
+              ) {
+                return;
+              }
+              setCycleCount(nextCycleCount);
+              if (nextCycleCount === 1) {
+                setSelectedCycleKey(
+                  analysis.latestCompletedPeriod?.key ?? activeCycleKey
+                );
+              }
+            }}
             className="rounded-xl border border-white/[0.1] bg-slate-800 px-3 py-2.5 pr-8 text-sm font-semibold text-slate-100 focus:border-emerald-500/50 focus:outline-none"
           >
+            <option value={1}>1 Siklus (Per Periode)</option>
             <option value={3}>3 Siklus Terakhir</option>
             <option value={6}>6 Siklus Terakhir</option>
             <option value={12}>12 Siklus Terakhir</option>
           </select>
+          {cycleCount === 1 && selectedCycle && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                aria-label="Pilih siklus sebelumnya"
+                disabled={selectedCycleIndex <= 0}
+                onClick={() => {
+                  if (selectedCycleIndex > 0) {
+                    setSelectedCycleKey(analysis.allCycles[selectedCycleIndex - 1].key);
+                  }
+                }}
+                className="rounded-lg border border-white/[0.1] p-2 text-slate-300 transition hover:border-white/20 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-200">
+                {formatCycleRangeLabel(selectedCycle.range)}
+                {isCurrentCycle && (
+                  <span className="rounded-full border border-amber-400/20 bg-amber-400/10 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                    Siklus Berjalan (Belum Utuh)
+                  </span>
+                )}
+              </span>
+              <button
+                type="button"
+                aria-label="Pilih siklus berikutnya"
+                disabled={selectedCycleIndex >= analysis.allCycles.length - 1}
+                onClick={() => {
+                  if (selectedCycleIndex < analysis.allCycles.length - 1) {
+                    setSelectedCycleKey(analysis.allCycles[selectedCycleIndex + 1].key);
+                  }
+                }}
+                className="rounded-lg border border-white/[0.1] p-2 text-slate-300 transition hover:border-white/20 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
@@ -566,36 +709,44 @@ export function AnalysisView({
         <article className={averageCardClass}>
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-emerald-300">
             <TrendingUp className="h-4 w-4" />
-            Rata-Rata Pemasukan / Siklus
+            {cycleCount === 1 ? 'Total Pemasukan Siklus' : 'Rata-Rata Pemasukan / Siklus'}
           </div>
           <p className="mt-3 text-2xl font-extrabold tabular-nums text-slate-50">
-            {formatRupiah(analysis.averageIncome)}
+            {formatRupiah(cycleCount === 1 ? singleCycleIncome : analysis.averageIncome)}
           </p>
-          {renderChange(averageIncomeChange, true)}
+          {cycleCount === 1
+            ? renderSelectedChange(selectedIncomeChange, true)
+            : renderChange(averageIncomeChange, true)}
         </article>
         <article className={averageCardClass}>
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-rose-300">
             <TrendingDown className="h-4 w-4" />
-            Rata-Rata Pengeluaran / Siklus
+            {cycleCount === 1 ? 'Total Pengeluaran Siklus' : 'Rata-Rata Pengeluaran / Siklus'}
           </div>
           <p className="mt-3 text-2xl font-extrabold tabular-nums text-slate-50">
-            {formatRupiah(analysis.averageExpense)}
+            {formatRupiah(cycleCount === 1 ? singleCycleExpense : analysis.averageExpense)}
           </p>
-          {renderChange(averageExpenseChange, false)}
+          {cycleCount === 1
+            ? renderSelectedChange(selectedExpenseChange, false)
+            : renderChange(averageExpenseChange, false)}
         </article>
         <article className={averageCardClass}>
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-sky-300">
             <Wallet className="h-4 w-4" />
-            Rata-Rata Tabungan Bersih / Siklus
+            {cycleCount === 1 ? 'Tabungan Bersih Siklus' : 'Rata-Rata Tabungan Bersih / Siklus'}
           </div>
           <p
             className={`mt-3 text-2xl font-extrabold tabular-nums ${
-              analysis.averageNetSavings >= 0 ? 'text-emerald-300' : 'text-rose-300'
+              (cycleCount === 1 ? singleCycleNetSavings : analysis.averageNetSavings) >= 0
+                ? 'text-emerald-300'
+                : 'text-rose-300'
             }`}
           >
-            {formatRupiah(analysis.averageNetSavings)}
+            {formatRupiah(cycleCount === 1 ? singleCycleNetSavings : analysis.averageNetSavings)}
           </p>
-          {renderChange(averageSavingsChange, true)}
+          {cycleCount === 1
+            ? renderSelectedChange(selectedSavingsChange, true)
+            : renderChange(averageSavingsChange, true)}
         </article>
         <article className={averageCardClass}>
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-amber-300">
@@ -604,13 +755,17 @@ export function AnalysisView({
           </div>
           <p
             className={`mt-3 text-2xl font-extrabold tabular-nums ${
-              analysis.savingsRate >= 0 ? 'text-amber-200' : 'text-rose-300'
+              (cycleCount === 1 ? singleCycleSavingsRate : analysis.savingsRate) >= 0
+                ? 'text-amber-200'
+                : 'text-rose-300'
             }`}
           >
-            {analysis.savingsRate.toFixed(1)}%
+            {(cycleCount === 1 ? singleCycleSavingsRate : analysis.savingsRate).toFixed(1)}%
           </p>
           <p className="mt-1 text-[11px] text-slate-500">Tabungan bersih dibanding total pemasukan</p>
-          {renderChange(savingsRateChange, true)}
+          {cycleCount === 1
+            ? renderSelectedChange(selectedSavingsRateChange, true)
+            : renderChange(savingsRateChange, true)}
         </article>
       </section>
 
@@ -629,7 +784,7 @@ export function AnalysisView({
               Klik batang atau periode untuk melihat rincian kategori siklus tersebut.
             </p>
           </div>
-          {analysis.totalIncome === 0 && analysis.totalExpense === 0 ? (
+          {chartData.every((cycle) => cycle.income === 0 && cycle.expense === 0) ? (
             <div className="flex h-[300px] items-center justify-center rounded-xl border border-dashed border-slate-700 text-sm text-slate-500">
               Belum ada transaksi pada rentang siklus ini.
             </div>
