@@ -23,7 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import {
-  formatCompactRupiah,
+  formatCompactIDR,
   exportTransactionsToCsv,
   formatDateIndo,
   formatMonthLabel,
@@ -1091,19 +1091,19 @@ export function DashboardView({
                       </span>
                       <div className="mt-1.5 w-full space-y-1">
                         {totals.income > 0 && (
-                          <p className="w-full truncate rounded-md border-l-2 border-emerald-400 bg-emerald-500/15 px-2 py-0.5 text-left text-[11px] font-medium tabular-nums text-emerald-300">
-                            <span className="sm:hidden">
-                              +Rp{formatCompactRupiah(totals.income).replace('.', ',').toLowerCase()}
+                          <p className="w-full rounded-md border-l-2 border-emerald-400 bg-emerald-500/15 px-1 py-0.5 text-left text-[11px] font-medium tabular-nums text-emerald-300 md:truncate md:px-2">
+                            <span className="whitespace-nowrap text-[9px] leading-tight md:hidden">
+                              +{formatCompactIDR(totals.income)}
                             </span>
-                            <span className="hidden sm:inline">+{formatRupiah(totals.income)}</span>
+                            <span className="hidden md:inline">+{formatRupiah(totals.income)}</span>
                           </p>
                         )}
                         {totals.expense > 0 && (
-                          <p className="w-full truncate rounded-md border-l-2 border-rose-400 bg-rose-500/15 px-2 py-0.5 text-left text-[11px] font-medium tabular-nums text-rose-300">
-                            <span className="sm:hidden">
-                              -Rp{formatCompactRupiah(totals.expense).replace('.', ',').toLowerCase()}
+                          <p className="w-full rounded-md border-l-2 border-rose-400 bg-rose-500/15 px-1 py-0.5 text-left text-[11px] font-medium tabular-nums text-rose-300 md:truncate md:px-2">
+                            <span className="whitespace-nowrap text-[9px] leading-tight md:hidden">
+                              -{formatCompactIDR(totals.expense)}
                             </span>
-                            <span className="hidden sm:inline">-{formatRupiah(totals.expense)}</span>
+                            <span className="hidden md:inline">-{formatRupiah(totals.expense)}</span>
                           </p>
                         )}
                       </div>

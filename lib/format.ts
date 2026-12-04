@@ -87,6 +87,15 @@ export function formatCompactRupiah(value: number): string {
   return String(Math.round(abs));
 }
 
+export function formatCompactIDR(amount: number): string {
+  const abs = Math.abs(amount);
+  if (abs >= 1_000_000) {
+    return `${(abs / 1_000_000).toFixed(1).replace(/\.0$/, '').replace('.', ',')}Jt`;
+  }
+  if (abs >= 1_000) return `${Math.round(abs / 1_000)}Rb`;
+  return String(amount);
+}
+
 export const ACCOUNT_TYPE_META: Record<
   AccountType,
   {

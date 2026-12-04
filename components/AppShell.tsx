@@ -516,7 +516,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
           <button
             type="button"
             onClick={() => handleOpenAddTx()}
-            className="inline-flex items-center gap-1 bg-emerald-600 text-white text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer"
+            className="hidden md:inline-flex items-center gap-1 bg-emerald-600 text-white text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             Catat
@@ -534,7 +534,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
 
       {/* Main Content */}
       <main
-        className="flex-1 md:pl-64 pb-24 md:pb-10"
+        className="flex-1 pt-16 pb-28 md:pl-64 md:pt-0 md:pb-8"
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
