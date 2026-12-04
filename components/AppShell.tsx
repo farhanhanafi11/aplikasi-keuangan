@@ -4,24 +4,27 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TouchEvent as ReactTouchEvent } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
-  ArrowLeftRight,
-  BarChart3,
+  AlertCircle,
+  ArrowDown,
+  Check,
   CheckCircle2,
-  HandCoins,
-  Landmark,
   LayoutDashboard,
   Loader2,
   LogOut,
-  PieChart,
   Plus,
-  Target,
+  RefreshCw,
   Wallet,
   X,
-  AlertCircle,
-  ArrowDown,
-  RefreshCw,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import {
+  DEFAULT_MOBILE_BOTTOM_MENUS,
+  DEFAULT_MOBILE_GRID_MENUS,
+  FEATURE_NAV_ITEMS,
+  NAV_ITEMS,
+  normalizeMobileMenuSelection,
+  type MobileMenuId,
+} from '@/lib/navigation';
 import type {
   Account,
   Budget,
@@ -44,7 +47,6 @@ import { BudgetsView } from './BudgetsView';
 import { AssetsDashboardSection } from './AssetsDashboardSection';
 import { SavingsGoalsView } from './SavingsGoalsView';
 import { DebtsView } from './DebtsView';
-import { RecurringBillsPanel } from './RecurringBillsPanel';
 import { AnalysisView } from './AnalysisView';
 import TransactionsSection from './TransactionsSection';
 
@@ -53,19 +55,21 @@ interface AppShellProps {
   onLogout: () => Promise<void>;
 }
 
-const NAV_ITEMS: { id: NavTab; label: string; shortLabel: string; icon: typeof LayoutDashboard }[] = [
-  { id: 'dashboard', label: 'Dashboard', shortLabel: 'Beranda', icon: LayoutDashboard },
-  { id: 'analysis', label: 'Analisis', shortLabel: 'Analisis', icon: BarChart3 },
-  { id: 'transactions', label: 'Transaksi', shortLabel: 'Transaksi', icon: ArrowLeftRight },
-  { id: 'wallets', label: 'Dompet', shortLabel: 'Dompet', icon: Wallet },
-  { id: 'budgets', label: 'Anggaran', shortLabel: 'Anggaran', icon: PieChart },
-  { id: 'assets', label: 'Dashboard Aset', shortLabel: 'Aset', icon: Landmark },
-  { id: 'savings', label: 'Target Tabungan', shortLabel: 'Tabungan', icon: Target },
-  { id: 'debts', label: 'Hutang & Piutang', shortLabel: 'Hutang', icon: HandCoins },
-];
-
 export function AppShell({ user, onLogout }: AppShellProps) {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [mobileGridMenus, setMobileGridMenus] = useState<MobileMenuId[]>(
+    DEFAULT_MOBILE_GRID_MENUS
+  );
+  const [mobileBottomMenus, setMobileBottomMenus] = useState<MobileMenuId[]>(
+    DEFAULT_MOBILE_BOTTOM_MENUS
+  );
+  const [draftMobileGridMenus, setDraftMobileGridMenus] = useState<MobileMenuId[]>(
+    DEFAULT_MOBILE_GRID_MENUS
+  );
+  const [draftMobileBottomMenus, setDraftMobileBottomMenus] = useState<MobileMenuId[]>(
+    DEFAULT_MOBILE_BOTTOM_MENUS
+  );
+  const [isMobileMenuSettingsOpen, setIsMobileMenuSettingsOpen] = useState(false);
   const [dataLoading, setDataLoading] = useState(true);
   const [cycleStartDay, setCycleStartDay] = useState<BudgetCycleStartDay>(1);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -138,7 +142,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
         .order('due_day', { ascending: true }),
       supabase
         .from('user_settings')
-        .select('cycle_start_day')
+        .select('cycle_start_day,mobile_grid_menus,mobile_bottom_menus')
         .eq('user_id', user.id)
         .maybeSingle(),
     ]);
@@ -156,8 +160,21 @@ export function AppShell({ user, onLogout }: AppShellProps) {
         const nextStartDay = settingsRes.data
           ? normalizeBudgetCycleStartDay(settingsRes.data.cycle_start_day)
           : 1;
+        const nextGridMenus = normalizeMobileMenuSelection(
+          settingsRes.data?.mobile_grid_menus,
+          DEFAULT_MOBILE_GRID_MENUS
+        );
+        const nextBottomMenus = normalizeMobileMenuSelection(
+          settingsRes.data?.mobile_bottom_menus,
+          DEFAULT_MOBILE_BOTTOM_MENUS,
+          3
+        );
         setCycleStartDay(nextStartDay);
+        setMobileGridMenus(nextGridMenus);
+        setMobileBottomMenus(nextBottomMenus);
         window.localStorage.setItem('budget_cycle_start_day', String(nextStartDay));
+        window.localStorage.setItem('mobile_grid_menus', JSON.stringify(nextGridMenus));
+        window.localStorage.setItem('mobile_bottom_menus', JSON.stringify(nextBottomMenus));
         window.dispatchEvent(new Event('budget-cycle-settings-changed'));
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : 'Gagal membaca pengaturan siklus anggaran.';
@@ -207,6 +224,71 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     },
     [user.id, addToast]
   );
+
+  const openMobileMenuSettings = () => {
+    setDraftMobileGridMenus([...mobileGridMenus]);
+    setDraftMobileBottomMenus([...mobileBottomMenus]);
+    setIsMobileMenuSettingsOpen(true);
+  };
+
+  const toggleDraftGridMenu = (menuId: MobileMenuId) => {
+    setDraftMobileGridMenus((current) =>
+      current.includes(menuId)
+        ? current.filter((id) => id !== menuId)
+        : [...current, menuId]
+    );
+  };
+
+  const toggleDraftBottomMenu = (menuId: MobileMenuId) => {
+    setDraftMobileBottomMenus((current) => {
+      if (current.includes(menuId)) {
+        return current.filter((id) => id !== menuId);
+      }
+      if (current.length >= 3) return current;
+      return [...current, menuId];
+    });
+  };
+
+  const saveMobileMenuSettings = async () => {
+    const nextGridMenus = normalizeMobileMenuSelection(
+      draftMobileGridMenus,
+      DEFAULT_MOBILE_GRID_MENUS
+    );
+    const nextBottomMenus = normalizeMobileMenuSelection(
+      draftMobileBottomMenus,
+      DEFAULT_MOBILE_BOTTOM_MENUS,
+      3
+    );
+
+    setMobileGridMenus(nextGridMenus);
+    setMobileBottomMenus(nextBottomMenus);
+
+    try {
+      window.localStorage.setItem('mobile_grid_menus', JSON.stringify(nextGridMenus));
+      window.localStorage.setItem('mobile_bottom_menus', JSON.stringify(nextBottomMenus));
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error ? error.message : 'Gagal memperbarui cache menu lokal.';
+      addToast('error', message);
+    }
+
+    const { error } = await supabase.from('user_settings').upsert(
+      {
+        user_id: user.id,
+        mobile_grid_menus: nextGridMenus,
+        mobile_bottom_menus: nextBottomMenus,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'user_id' }
+    );
+    if (error) {
+      addToast('error', `Gagal menyimpan menu utama: ${error.message}`);
+      return;
+    }
+
+    setIsMobileMenuSettingsOpen(false);
+    addToast('success', 'Pengaturan menu berhasil disimpan.');
+  };
 
   const refreshData = useCallback(async () => {
     if (refreshInProgressRef.current) return;
@@ -332,6 +414,29 @@ export function AppShell({ user, onLogout }: AppShellProps) {
   const consumeTransactionModalRequest = useCallback(() => {
     setTransactionModalRequest(null);
   }, []);
+
+  const renderMobileBottomMenu = (menuId: MobileMenuId | undefined, slot: number) => {
+    const item = FEATURE_NAV_ITEMS.find((candidate) => candidate.id === menuId);
+    if (!item) {
+      return <div key={`empty-mobile-menu-slot-${slot}`} className="h-14" aria-hidden="true" />;
+    }
+
+    const Icon = item.icon;
+    const isActive = activeTab === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => setActiveTab(item.id)}
+        className={`flex h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-medium ${
+          isActive ? 'text-emerald-300' : 'text-slate-400'
+        }`}
+      >
+        <Icon className={`h-5 w-5 ${isActive ? 'text-emerald-400' : 'text-slate-500'}`} />
+        <span>{item.shortLabel}</span>
+      </button>
+    );
+  };
 
   return (
     <div className="min-h-screen bg-slate-900 text-slate-100 flex flex-col md:flex-row">
@@ -478,6 +583,8 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                   cycleStartDay={cycleStartDay}
                   onAddTransaction={handleOpenAddTx}
                   onNavigate={setActiveTab}
+                  mobileGridMenus={mobileGridMenus}
+                  onOpenMobileMenuSettings={openMobileMenuSettings}
                   onToast={addToast}
                   onRefresh={refreshData}
                   isRefreshing={isRefreshing}
@@ -564,25 +671,139 @@ export function AppShell({ user, onLogout }: AppShellProps) {
       </main>
 
       {/* Mobile Bottom Navigation Bar */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-slate-800 border-t border-slate-700/80 px-1 py-1.5 grid grid-cols-8">
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setActiveTab(item.id)}
-              className={`flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-medium transition cursor-pointer ${
-                isActive ? 'text-emerald-300 font-semibold' : 'text-slate-400'
-              }`}
-            >
-              <Icon className={`w-5 h-5 mb-0.5 ${isActive ? 'text-emerald-400' : 'text-slate-500'}`} />
-              <span className="truncate max-w-full px-1">{item.shortLabel}</span>
-            </button>
-          );
-        })}
+      <nav className="fixed bottom-0 inset-x-0 z-40 grid grid-cols-5 items-end border-t border-slate-700/80 bg-slate-800 px-1 pt-2 pb-[env(safe-area-inset-bottom)] md:hidden">
+        <button
+          type="button"
+          onClick={() => setActiveTab('dashboard')}
+          className={`flex h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-medium ${
+            activeTab === 'dashboard' ? 'text-emerald-300' : 'text-slate-400'
+          }`}
+        >
+          <LayoutDashboard className={`h-5 w-5 ${activeTab === 'dashboard' ? 'text-emerald-400' : 'text-slate-500'}`} />
+          <span>Beranda</span>
+        </button>
+        {renderMobileBottomMenu(mobileBottomMenus[0], 0)}
+        <button
+          type="button"
+          aria-label="Catat transaksi"
+          onClick={() => handleOpenAddTx()}
+          className="relative -mt-7 flex h-[4.25rem] min-w-0 flex-col items-center justify-center gap-1 text-[10px] font-semibold text-emerald-300"
+        >
+          <span className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-500 text-white shadow-lg shadow-emerald-950/40">
+            <Plus className="h-6 w-6" />
+          </span>
+          <span>Catat</span>
+        </button>
+        {renderMobileBottomMenu(mobileBottomMenus[1], 1)}
+        {renderMobileBottomMenu(mobileBottomMenus[2], 2)}
       </nav>
+
+      {isMobileMenuSettingsOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="mobile-menu-settings-title"
+          className="fixed inset-0 z-[60] overflow-y-auto bg-slate-950 text-slate-100 md:hidden"
+        >
+          <header className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-700 bg-slate-950/95 px-4 pb-3 pt-[calc(env(safe-area-inset-top)+0.75rem)] backdrop-blur">
+            <h2 id="mobile-menu-settings-title" className="text-base font-bold">
+              Atur Menu Utama
+            </h2>
+            <button
+              type="button"
+              onClick={() => void saveMobileMenuSettings()}
+              className="rounded-lg bg-emerald-600 px-3.5 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700"
+            >
+              Selesai
+            </button>
+          </header>
+
+          <div className="space-y-7 p-4 pb-[calc(env(safe-area-inset-bottom)+1.5rem)]">
+            <section>
+              <h3 className="mb-3 text-[11px] font-bold tracking-wider text-slate-400">
+                MENU UTAMA
+              </h3>
+              <div className="grid grid-cols-4 gap-3">
+                {FEATURE_NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const isSelected = draftMobileGridMenus.includes(item.id);
+                  return (
+                    <button
+                      key={`grid-${item.id}`}
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => toggleDraftGridMenu(item.id)}
+                      className="flex min-w-0 flex-col items-center gap-1.5 rounded-xl p-1.5 text-center"
+                    >
+                      <span
+                        className={`relative flex h-12 w-12 items-center justify-center rounded-2xl border bg-slate-900 transition ${
+                          isSelected
+                            ? 'border-emerald-500 text-emerald-300'
+                            : 'border-slate-700 text-slate-400'
+                        }`}
+                      >
+                        <Icon className="h-5 w-5" />
+                        {isSelected && (
+                          <span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-emerald-500 text-slate-950">
+                            <Check className="h-3 w-3" />
+                          </span>
+                        )}
+                      </span>
+                      <span className="text-[10px] font-medium leading-tight text-slate-300">
+                        {item.shortLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            <section>
+              <h3 className="mb-3 text-[11px] font-bold tracking-wider text-slate-400">
+                NAVIGASI BAWAH (MAKSIMAL 3)
+              </h3>
+              <div className="grid grid-cols-4 gap-3">
+                {FEATURE_NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const menuOrder = draftMobileBottomMenus.indexOf(item.id);
+                  const isSelected = menuOrder !== -1;
+                  const isAtLimit = draftMobileBottomMenus.length >= 3 && !isSelected;
+                  return (
+                    <button
+                      key={`bottom-${item.id}`}
+                      type="button"
+                      aria-pressed={isSelected}
+                      disabled={isAtLimit}
+                      onClick={() => toggleDraftBottomMenu(item.id)}
+                      className={`flex min-w-0 flex-col items-center gap-1.5 rounded-xl p-1.5 text-center ${
+                        isAtLimit ? 'cursor-not-allowed opacity-40' : ''
+                      }`}
+                    >
+                      <span
+                        className={`relative flex h-12 w-12 items-center justify-center rounded-2xl border bg-slate-900 transition ${
+                          isSelected
+                            ? 'border-sky-500 text-sky-300'
+                            : 'border-slate-700 text-slate-400'
+                        }`}
+                      >
+                        <Icon className="h-5 w-5" />
+                        {isSelected && (
+                          <span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-sky-500 text-[10px] font-bold text-slate-950">
+                            {menuOrder + 1}
+                          </span>
+                        )}
+                      </span>
+                      <span className="text-[10px] font-medium leading-tight text-slate-300">
+                        {item.shortLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
+        </div>
+      )}
 
       {/* Toast Stack */}
       {toasts.length > 0 && (

@@ -6,6 +6,7 @@ import {
   ArrowLeftRight,
   ArrowUpRight,
   CalendarDays,
+  Check,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -14,6 +15,7 @@ import {
   PieChart,
   Plus,
   RefreshCw,
+  Settings2,
   ShieldCheck,
   TrendingDown,
   TrendingUp,
@@ -32,6 +34,7 @@ import {
   shiftMonthYear,
 } from '@/lib/format';
 import { renderCategoryIcon } from '@/lib/categoryIcons';
+import { FEATURE_NAV_ITEMS, type MobileMenuId } from '@/lib/navigation';
 import {
   type BudgetCycleRange,
   type BudgetCycleStartDay,
@@ -52,6 +55,8 @@ interface DashboardViewProps {
   cycleStartDay: BudgetCycleStartDay;
   onAddTransaction: (presetDate?: string) => void;
   onNavigate: (tab: NavTab) => void;
+  mobileGridMenus: MobileMenuId[];
+  onOpenMobileMenuSettings: () => void;
   onToast: (type: 'success' | 'error', text: string) => void;
   onRefresh: () => Promise<void>;
   isRefreshing: boolean;
@@ -193,6 +198,8 @@ export function DashboardView({
   cycleStartDay,
   onAddTransaction,
   onNavigate,
+  mobileGridMenus,
+  onOpenMobileMenuSettings,
   onToast,
   onRefresh,
   isRefreshing,
@@ -720,6 +727,40 @@ export function DashboardView({
               <p className="mt-1 text-[11px] text-slate-400">{cycleRangeLabel}</p>
             </div>
           </div>
+        </div>
+      </section>
+
+      <section className="mt-4 rounded-2xl border border-slate-700/70 bg-slate-800/90 p-4 shadow-lg md:hidden">
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <h2 className="text-sm font-bold text-slate-50">Menu Utama</h2>
+          <button
+            type="button"
+            onClick={onOpenMobileMenuSettings}
+            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-300 transition hover:bg-white/[0.06] hover:text-slate-50"
+          >
+            <Settings2 className="h-3.5 w-3.5" />
+            Atur
+          </button>
+        </div>
+        <div className="grid grid-cols-4 gap-3">
+          {FEATURE_NAV_ITEMS.filter((item) => mobileGridMenus.includes(item.id)).map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onNavigate(item.id)}
+                className="flex min-w-0 flex-col items-center gap-1.5 rounded-xl p-2 text-center transition hover:bg-white/[0.05]"
+              >
+                <span className="flex h-11 w-11 items-center justify-center rounded-2xl border border-slate-600/70 bg-slate-900/70 text-emerald-300">
+                  <Icon className="h-5 w-5" />
+                </span>
+                <span className="max-w-full text-[10px] font-medium leading-tight text-slate-300">
+                  {item.shortLabel}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </section>
 
