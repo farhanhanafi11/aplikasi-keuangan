@@ -161,6 +161,7 @@ export default function TransactionsSection({
   const [endDate, setEndDate] = useState<string>(defaultFilterRange.endDate);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [selectedTxId, setSelectedTxId] = useState<string | null>(null);
 
   // Modal & Form states
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
@@ -854,16 +855,16 @@ export default function TransactionsSection({
     <>
     <div className={pageVisible ? 'space-y-6' : 'hidden'}>
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
+      <div className="flex items-center justify-between gap-3 sm:gap-4">
+        <div className="min-w-0">
           <h1 className="text-2xl font-bold text-slate-800">Transaksi</h1>
           <p className="text-sm text-slate-500 mt-0.5">Uangmu lari ke mana aja?</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
             onClick={() => openNewModal()}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 font-semibold text-white shadow-sm transition-all hover:bg-emerald-700"
+            className="hidden md:inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 font-semibold text-white shadow-sm transition-all hover:bg-emerald-700"
           >
             <Plus className="h-5 w-5" />
             <span>Transaksi Baru</span>
@@ -871,7 +872,7 @@ export default function TransactionsSection({
           <button
             type="button"
             onClick={openBatchModal}
-            className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/[0.1] bg-slate-800 px-4 py-2.5 text-sm font-medium text-slate-100 transition hover:bg-slate-700"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.1] bg-slate-800 px-2.5 py-2 text-xs font-medium text-slate-100 transition hover:bg-slate-700 md:gap-2 md:px-4 md:py-2.5 md:text-sm"
           >
             <ListPlus className="h-4 w-4" />
             <span>Input Massal</span>
@@ -881,20 +882,20 @@ export default function TransactionsSection({
 
       {/* Filter Bar */}
       <div className="flex flex-col gap-3 rounded-2xl border border-white/[0.08] bg-slate-800/60 p-3 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)] lg:flex-row lg:items-center">
-        <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-xl border border-white/[0.06] bg-slate-950/50 px-3 py-2 text-sm focus-within:border-emerald-500/40">
-          <span className="text-slate-500 font-medium">Filter</span>
+        <div className="grid min-w-0 grid-cols-[1fr_auto_1fr] items-center gap-1.5 rounded-xl border border-white/[0.06] bg-slate-950/50 px-3 py-2 text-sm focus-within:border-emerald-500/40 md:flex md:flex-wrap md:items-center md:gap-2">
+          <span className="hidden font-medium text-slate-500 md:inline">Filter</span>
           <CustomDatePicker
             mode="date"
             value={startDate}
             onChange={setStartDate}
-            className="w-[132px] justify-between gap-1 rounded-lg px-1 py-1 text-[11px]"
+            className="w-full min-w-0 justify-between gap-1 rounded-lg px-1 py-1 text-[11px] md:w-[132px]"
           />
-          <span className="text-slate-400">s/d</span>
+          <span className="whitespace-nowrap text-xs text-slate-400 md:text-sm">s/d</span>
           <CustomDatePicker
             mode="date"
             value={endDate}
             onChange={setEndDate}
-            className="w-[132px] justify-between gap-1 rounded-lg px-1 py-1 text-[11px]"
+            className="w-full min-w-0 justify-between gap-1 rounded-lg px-1 py-1 text-[11px] md:w-[132px]"
           />
         </div>
 
@@ -913,23 +914,23 @@ export default function TransactionsSection({
 
         <div className="hidden h-6 w-px bg-white/[0.08] lg:block" />
 
-        <div className="flex flex-wrap items-center gap-2 lg:ml-auto">
+        <div className="grid grid-cols-3 items-center gap-1.5 md:flex md:flex-wrap md:items-center md:gap-2 lg:ml-auto">
           <button
             onClick={handleResetFilters}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/20 bg-rose-500/10 px-3.5 py-2 text-sm font-medium text-rose-400 transition-colors hover:bg-rose-500/15 cursor-pointer"
+            className="inline-flex w-full items-center justify-center gap-1 rounded-xl border border-rose-500/20 bg-rose-500/10 px-1.5 py-2 text-xs font-medium text-rose-400 transition-colors hover:bg-rose-500/15 cursor-pointer md:w-auto md:justify-start md:gap-1.5 md:px-3.5 md:text-sm"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span>Reset</span>
           </button>
           <button
             onClick={handleCollapseAll}
-            className="rounded-xl border border-white/[0.06] bg-slate-900/50 px-3.5 py-2 text-xs font-semibold text-slate-300 transition-colors hover:bg-white/[0.05] cursor-pointer"
+            className="w-full rounded-xl border border-white/[0.06] bg-slate-900/50 px-1.5 py-2 text-xs font-semibold text-slate-300 transition-colors hover:bg-white/[0.05] cursor-pointer md:w-auto md:px-3.5"
           >
             Tutup Semua
           </button>
           <button
             onClick={handleExpandAll}
-            className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-400 transition-colors hover:bg-emerald-500/15 cursor-pointer"
+            className="w-full rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-1.5 py-2 text-xs font-semibold text-emerald-400 transition-colors hover:bg-emerald-500/15 cursor-pointer md:w-auto md:px-3.5"
           >
             Buka Semua
           </button>
@@ -1017,6 +1018,16 @@ export default function TransactionsSection({
                         amountColor = 'text-emerald-600';
                         amountPrefix = '+';
                       }
+                      const transactionTitle = isTransfer
+                        ? tx.note?.trim() && !tx.note.trim().toLowerCase().startsWith('[transfer')
+                          ? tx.note
+                          : 'Pindah Pos'
+                        : tx.note ||
+                          (tx.type === 'income'
+                            ? 'Pemasukan'
+                            : tx.type === 'expense'
+                              ? 'Pengeluaran'
+                              : 'Transfer');
 
                       return (
                         <div
@@ -1024,7 +1035,7 @@ export default function TransactionsSection({
                           className="transition-colors hover:bg-white/[0.03]"
                         >
                           {index > 0 && <div className="mx-5 border-t border-white/[0.05]" />}
-                          <div className="flex items-center justify-between px-5 py-4">
+                          <div className="hidden items-center justify-between px-5 py-4 md:flex">
                             <div className="flex min-w-0 items-center gap-4">
                               <div
                                 className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${
@@ -1049,16 +1060,7 @@ export default function TransactionsSection({
                               </div>
                               <div className="min-w-0">
                                 <div className="truncate text-sm font-semibold text-slate-100">
-                                  {isTransfer
-                                    ? tx.note?.trim() && !tx.note.trim().toLowerCase().startsWith('[transfer')
-                                      ? tx.note
-                                      : 'Pindah Pos'
-                                    : tx.note ||
-                                    (tx.type === 'income'
-                                      ? 'Pemasukan'
-                                      : tx.type === 'expense'
-                                        ? 'Pengeluaran'
-                                        : 'Transfer')}
+                                  {transactionTitle}
                                 </div>
                                 <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-slate-400">
                                   <span className="shrink-0 text-slate-500">
@@ -1087,21 +1089,114 @@ export default function TransactionsSection({
                                 {amountPrefix}
                                 {formatRupiah(Number(tx.amount))}
                               </span>
-                              <button
-                                onClick={() => openEditModal(tx)}
-                                title="Edit"
-                                className="cursor-pointer rounded-lg p-2 text-slate-500 transition-colors hover:bg-white/[0.05] hover:text-slate-200"
-                              >
-                                <Edit2 className="w-4 h-4" />
-                              </button>
-                              <button
-                                onClick={() => handleDeleteTransaction(tx)}
-                                title="Hapus"
-                                className="cursor-pointer rounded-lg p-2 text-slate-500 transition-colors hover:bg-rose-500/10 hover:text-rose-400"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  onClick={() => openEditModal(tx)}
+                                  title="Edit"
+                                  className="cursor-pointer rounded-lg p-2 text-slate-500 transition-colors hover:bg-white/[0.05] hover:text-slate-200"
+                                >
+                                  <Edit2 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteTransaction(tx)}
+                                  title="Hapus"
+                                  className="cursor-pointer rounded-lg p-2 text-slate-500 transition-colors hover:bg-rose-500/10 hover:text-rose-400"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
                             </div>
+                          </div>
+
+                          <div className="md:hidden">
+                            <button
+                              type="button"
+                              aria-expanded={selectedTxId === tx.id}
+                              onClick={() =>
+                                setSelectedTxId((current) =>
+                                  current === tx.id ? null : tx.id
+                                )
+                              }
+                              className="flex w-full items-start justify-between gap-3 px-3 py-3 text-left"
+                            >
+                              <div className="flex min-w-0 flex-1 items-start gap-3">
+                                <div
+                                  className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                                    isTransfer
+                                      ? 'bg-sky-500/15 text-sky-400'
+                                      : tx.type === 'income'
+                                        ? 'bg-emerald-500/15 text-emerald-400'
+                                        : tx.type === 'expense'
+                                          ? 'bg-rose-500/15 text-rose-400'
+                                          : 'bg-sky-500/15 text-sky-400'
+                                  }`}
+                                >
+                                  {isTransfer ? (
+                                    <ArrowLeftRight className="h-5 w-5" />
+                                  ) : tx.type === 'income' ? (
+                                    <ArrowDownLeft className="h-5 w-5" />
+                                  ) : tx.type === 'expense' ? (
+                                    <ArrowUpRight className="h-5 w-5" />
+                                  ) : (
+                                    <ArrowLeftRight className="h-5 w-5" />
+                                  )}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="break-words text-sm font-semibold text-slate-100">
+                                    {transactionTitle}
+                                  </div>
+                                  <div className="mt-1 flex min-w-0 items-start gap-1.5 text-xs text-slate-400">
+                                    <span className="mt-0.5 shrink-0 text-slate-500">
+                                      {renderCategoryIcon(
+                                        category?.icon,
+                                        category?.name ?? (isTransfer ? 'Pindah Pos' : undefined),
+                                        'h-3.5 w-3.5'
+                                      )}
+                                    </span>
+                                    {isTransfer ? (
+                                      <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                        <span className="shrink-0 rounded-full border border-sky-500/25 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
+                                          Pindah Pos
+                                        </span>
+                                        <span className="min-w-0 break-words">{subLabel}</span>
+                                      </span>
+                                    ) : (
+                                      <span className="min-w-0 break-words">{subLabel}</span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                              <span className={`shrink-0 whitespace-nowrap pt-0.5 text-xs font-bold tabular-nums ${amountColor}`}>
+                                {amountPrefix}
+                                {formatRupiah(Number(tx.amount))}
+                              </span>
+                            </button>
+                            {selectedTxId === tx.id && (
+                              <div className="flex gap-2 px-3 pb-3">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedTxId(null);
+                                    openEditModal(tx);
+                                  }}
+                                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-slate-900/70 px-3 py-2 text-xs font-semibold text-slate-200"
+                                >
+                                  <Edit2 className="h-3.5 w-3.5" />
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedTxId(null);
+                                    void handleDeleteTransaction(tx);
+                                  }}
+                                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-rose-500/20 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-300"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  Hapus
+                                </button>
+                              </div>
+                            )}
                           </div>
                         </div>
                       );
