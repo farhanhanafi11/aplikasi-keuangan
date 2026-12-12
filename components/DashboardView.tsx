@@ -34,6 +34,7 @@ import {
   shiftMonthYear,
 } from '@/lib/format';
 import { renderCategoryIcon } from '@/lib/categoryIcons';
+import { getUserStorageItem, getUserStorageKey } from '@/lib/userStorage';
 import { FEATURE_NAV_ITEMS, type MobileMenuId } from '@/lib/navigation';
 import {
   type BudgetCycleRange,
@@ -46,6 +47,7 @@ import {
 import type { Account, Budget, BudgetPillar, Category, NavTab, SavingsGoal, Transaction } from '@/types/finance';
 
 interface DashboardViewProps {
+  userId: string;
   userEmail: string;
   accounts: Account[];
   categories: Category[];
@@ -189,6 +191,7 @@ function formatCycleRangeLabel(range: BudgetCycleRange): string {
 type BudgetIncomeSource = 'current' | 'previous' | 'end_of_month_salary';
 
 export function DashboardView({
+  userId,
   userEmail,
   accounts,
   categories,
@@ -212,7 +215,7 @@ export function DashboardView({
   useEffect(() => {
     const readCycleSettings = () => {
       try {
-        const savedIncomeSource = window.localStorage.getItem('budget_income_source');
+        const savedIncomeSource = getUserStorageItem('budget_income_source', userId);
         if (
           savedIncomeSource !== null &&
           savedIncomeSource !== 'current' &&
@@ -233,7 +236,7 @@ export function DashboardView({
     const handleStorage = (event: StorageEvent) => {
       if (
         event.key === null ||
-        event.key === 'budget_income_source'
+        event.key === getUserStorageKey('budget_income_source', userId)
       ) {
         readCycleSettings();
       }
@@ -246,7 +249,7 @@ export function DashboardView({
       window.removeEventListener('storage', handleStorage);
       window.removeEventListener('budget-cycle-settings-changed', readCycleSettings);
     };
-  }, [onToast]);
+  }, [onToast, userId]);
 
   const todayStr = getTodayDate();
   const currentMonth = getCurrentMonthYear();

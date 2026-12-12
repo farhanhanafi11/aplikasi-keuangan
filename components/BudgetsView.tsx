@@ -38,6 +38,11 @@ import { CategoryIcon } from './CategoryIcon';
 import { RupiahInput } from './RupiahInput';
 import { RecurringBillsPanel } from './RecurringBillsPanel';
 import {
+  getUserStorageItem,
+  removeUserStorageItem,
+  setUserStorageItem,
+} from '@/lib/userStorage';
+import {
   type BudgetCycleRange,
   type BudgetCycleStartDay,
   getBudgetCycleRange,
@@ -276,7 +281,7 @@ export function BudgetsView({
 
   useEffect(() => {
     try {
-      const savedIncomeSource = window.localStorage.getItem('budget_income_source');
+      const savedIncomeSource = getUserStorageItem('budget_income_source', userId);
       if (
         savedIncomeSource !== null &&
         savedIncomeSource !== 'current' &&
@@ -293,23 +298,23 @@ export function BudgetsView({
     } finally {
       setCycleSettingsLoaded(true);
     }
-  }, [onToast]);
+  }, [onToast, userId]);
 
   useEffect(() => {
     if (!cycleSettingsLoaded) return;
     try {
-      window.localStorage.setItem('budget_income_source', budgetIncomeSource);
+      setUserStorageItem('budget_income_source', userId, budgetIncomeSource);
       window.dispatchEvent(new Event('budget-cycle-settings-changed'));
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Gagal menyimpan sumber pemasukan anggaran.';
       onToast('error', message);
     }
-  }, [budgetIncomeSource, cycleSettingsLoaded, onToast]);
+  }, [budgetIncomeSource, cycleSettingsLoaded, onToast, userId]);
 
   useEffect(() => {
     try {
       const key = `budget_rollover_action_${selectedMonth}`;
-      const saved = window.localStorage.getItem(key);
+      const saved = getUserStorageItem(key, userId);
       if (saved !== null && saved !== 'rollover' && saved !== 'saved' && saved !== 'ignored') {
         throw new Error('Pilihan sisa budget siklus lalu tersimpan tidak valid.');
       }
@@ -322,22 +327,25 @@ export function BudgetsView({
       onToast('error', message);
       setRolloverState({ month: selectedMonth, action: null });
     }
-  }, [selectedMonth, onToast]);
+  }, [selectedMonth, onToast, userId]);
 
   useEffect(() => {
     if (rolloverState.month !== selectedMonth) return;
     try {
-      const key = `budget_rollover_action_${selectedMonth}`;
       if (rolloverState.action) {
-        window.localStorage.setItem(key, rolloverState.action);
+        setUserStorageItem(
+          `budget_rollover_action_${selectedMonth}`,
+          userId,
+          rolloverState.action
+        );
       } else {
-        window.localStorage.removeItem(key);
+        removeUserStorageItem(`budget_rollover_action_${selectedMonth}`, userId);
       }
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Gagal menyimpan alokasi sisa budget.';
       onToast('error', message);
     }
-  }, [onToast, rolloverState, selectedMonth]);
+  }, [onToast, rolloverState, selectedMonth, userId]);
 
   useEffect(() => {
     try {

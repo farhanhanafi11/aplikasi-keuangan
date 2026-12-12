@@ -41,6 +41,7 @@ import {
   normalizeBudgetCycleStartDay,
   type BudgetCycleStartDay,
 } from '@/lib/transactionUtils';
+import { setUserStorageItem } from '@/lib/userStorage';
 import { DashboardView } from './DashboardView';
 import { WalletsView } from './WalletsView';
 import { BudgetsView } from './BudgetsView';
@@ -172,9 +173,9 @@ export function AppShell({ user, onLogout }: AppShellProps) {
         setCycleStartDay(nextStartDay);
         setMobileGridMenus(nextGridMenus);
         setMobileBottomMenus(nextBottomMenus);
-        window.localStorage.setItem('budget_cycle_start_day', String(nextStartDay));
-        window.localStorage.setItem('mobile_grid_menus', JSON.stringify(nextGridMenus));
-        window.localStorage.setItem('mobile_bottom_menus', JSON.stringify(nextBottomMenus));
+        setUserStorageItem('budget_cycle_start_day', user.id, String(nextStartDay));
+        setUserStorageItem('mobile_grid_menus', user.id, JSON.stringify(nextGridMenus));
+        setUserStorageItem('mobile_bottom_menus', user.id, JSON.stringify(nextBottomMenus));
         window.dispatchEvent(new Event('budget-cycle-settings-changed'));
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : 'Gagal membaca pengaturan siklus anggaran.';
@@ -211,7 +212,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
       setCycleStartDay(validatedStartDay);
       let localCacheUpdated = true;
       try {
-        window.localStorage.setItem('budget_cycle_start_day', String(validatedStartDay));
+        setUserStorageItem('budget_cycle_start_day', user.id, String(validatedStartDay));
         window.dispatchEvent(new Event('budget-cycle-settings-changed'));
       } catch (error: unknown) {
         localCacheUpdated = false;
@@ -264,8 +265,8 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     setMobileBottomMenus(nextBottomMenus);
 
     try {
-      window.localStorage.setItem('mobile_grid_menus', JSON.stringify(nextGridMenus));
-      window.localStorage.setItem('mobile_bottom_menus', JSON.stringify(nextBottomMenus));
+      setUserStorageItem('mobile_grid_menus', user.id, JSON.stringify(nextGridMenus));
+      setUserStorageItem('mobile_bottom_menus', user.id, JSON.stringify(nextBottomMenus));
     } catch (error: unknown) {
       const message =
         error instanceof Error ? error.message : 'Gagal memperbarui cache menu lokal.';
@@ -574,6 +575,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
             <>
               {activeTab === 'dashboard' && (
                 <DashboardView
+                  userId={user.id}
                   userEmail={user.email ?? ''}
                   accounts={accounts}
                   categories={categories}

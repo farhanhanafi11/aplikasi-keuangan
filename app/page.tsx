@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import type { User } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase';
+import { migrateLegacyUserStorage } from '@/lib/userStorage';
 import { AuthScreen } from '@/components/AuthScreen';
 import { AppShell } from '@/components/AppShell';
 
@@ -11,49 +12,93 @@ export default function Home() {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const initializedUserRef = useRef<string | null>(null);
+  const initializingUserRef = useRef<{ userId: string; promise: Promise<void> } | null>(null);
+  const [initializationError, setInitializationError] = useState<string | null>(null);
 
-  // Otomatis membuat dompet & kategori awal saat pengguna baru pertama kali masuk
   const initUserData = useCallback(async (userId: string) => {
     if (initializedUserRef.current === userId) {
       setLoading(false);
       return;
     }
-    initializedUserRef.current = userId;
-    setLoading(true);
+    if (initializingUserRef.current?.userId === userId) {
+      try {
+        await initializingUserRef.current.promise;
+      } catch (error: unknown) {
+        setInitializationError((current) =>
+          current ??
+          (error instanceof Error ? error.message : 'Gagal menyiapkan data pengguna.')
+        );
+      }
+      return;
+    }
 
+    setLoading(true);
+    setInitializationError(null);
     try {
-      const { data: existingAccounts } = await supabase
+      migrateLegacyUserStorage(userId);
+    } catch (error: unknown) {
+      setInitializationError(
+        error instanceof Error ? error.message : 'Gagal memigrasikan pengaturan lokal.'
+      );
+      setLoading(false);
+      return;
+    }
+    const initialization = (async () => {
+      const { data: existingAccounts, error: accountsError } = await supabase
         .from('accounts')
         .select('id')
         .eq('user_id', userId)
         .limit(1);
 
-      if (existingAccounts && existingAccounts.length === 0) {
-        await supabase.from('accounts').insert([
+      if (accountsError) throw accountsError;
+      if (!existingAccounts) throw new Error('Gagal memeriksa dompet pengguna.');
+
+      if (existingAccounts.length === 0) {
+        const { error } = await supabase.from('accounts').insert([
           { user_id: userId, name: 'Dompet Tunai', type: 'cash', initial_balance: 0 },
           { user_id: userId, name: 'Rekening Bank', type: 'bank', initial_balance: 0 },
         ]);
+        if (error) throw error;
+      }
 
-        const { data: existingCategories } = await supabase
-          .from('categories')
-          .select('id')
-          .eq('user_id', userId)
-          .limit(1);
+      const { data: existingCategories, error: categoriesError } = await supabase
+        .from('categories')
+        .select('id')
+        .eq('user_id', userId);
 
-        if (existingCategories && existingCategories.length === 0) {
-          await supabase.from('categories').insert([
-            { user_id: userId, name: 'Gaji', type: 'income', icon: 'briefcase', pillar: 'needs' },
-            { user_id: userId, name: 'Pemasukan Lain', type: 'income', icon: 'plus-circle', pillar: 'needs' },
-            { user_id: userId, name: 'Makan & Minum', type: 'expense', icon: 'utensils', pillar: 'needs' },
-            { user_id: userId, name: 'Transportasi', type: 'expense', icon: 'car', pillar: 'needs' },
-            { user_id: userId, name: 'Tagihan & Utilitas', type: 'expense', icon: 'zap', pillar: 'needs' },
-            { user_id: userId, name: 'Belanja Harian', type: 'expense', icon: 'shopping-bag', pillar: 'needs' },
-            { user_id: userId, name: 'Kesehatan', type: 'expense', icon: 'heart', pillar: 'needs' },
-          ]);
-        }
+      if (categoriesError) throw categoriesError;
+      if (!existingCategories) throw new Error('Gagal memeriksa kategori pengguna.');
+
+      if (existingCategories.length === 0) {
+        const { error } = await supabase.from('categories').insert([
+          { user_id: userId, name: 'Makan & Minum', type: 'expense', icon: 'utensils', pillar: 'needs' },
+          { user_id: userId, name: 'Transportasi', type: 'expense', icon: 'car', pillar: 'needs' },
+          { user_id: userId, name: 'Tagihan & Utilitas', type: 'expense', icon: 'zap', pillar: 'needs' },
+          { user_id: userId, name: 'Hiburan & Jajan', type: 'expense', icon: 'film', pillar: 'wants' },
+          { user_id: userId, name: 'Belanja', type: 'expense', icon: 'shopping-bag', pillar: 'wants' },
+          { user_id: userId, name: 'Gaji & Pemasukan', type: 'income', icon: 'briefcase', pillar: 'needs' },
+        ]);
+        if (error) throw error;
+      }
+    })();
+
+    initializingUserRef.current = { userId, promise: initialization };
+    try {
+      await initialization;
+      if (initializingUserRef.current?.userId === userId) {
+        initializedUserRef.current = userId;
+      }
+    } catch (error: unknown) {
+      if (initializingUserRef.current?.userId === userId) {
+        setInitializationError(
+          error instanceof Error ? error.message : 'Gagal menyiapkan data pengguna.'
+        );
       }
     } finally {
-      setLoading(false);
+      if (initializingUserRef.current?.userId === userId) {
+        initializingUserRef.current = null;
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -95,9 +140,26 @@ export default function Home() {
     );
   }
 
+  if (initializationError && user) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4 bg-slate-900 px-6 text-center">
+        <p role="alert" className="text-sm text-red-300">
+          Gagal menyiapkan data akun: {initializationError}
+        </p>
+        <button
+          type="button"
+          onClick={() => initUserData(user.id)}
+          className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-500"
+        >
+          Coba lagi
+        </button>
+      </div>
+    );
+  }
+
   if (!user) {
     return <AuthScreen />;
   }
 
-  return <AppShell user={user} onLogout={handleLogout} />;
+  return <AppShell key={user.id} user={user} onLogout={handleLogout} />;
 }
