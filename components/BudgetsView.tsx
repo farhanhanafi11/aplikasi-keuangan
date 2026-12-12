@@ -47,6 +47,8 @@ import {
   type BudgetCycleStartDay,
   getBudgetCycleRange,
   getCurrentBudgetCycleMonth,
+  getBudgetPoolTransferAdjustment,
+  isAccountIncludedInBudget,
   isTransferTransaction,
   shiftMonth,
 } from '@/lib/transactionUtils';
@@ -192,12 +194,17 @@ function formatCycleRangeLabel(startDate: string, endDate: string): string {
   return `${startLabel} – ${endLabel}`;
 }
 
-function getIncomeForCycleRange(transactions: Transaction[], range: BudgetCycleRange): number {
+function getIncomeForCycleRange(
+  transactions: Transaction[],
+  range: BudgetCycleRange,
+  accountById: Map<string, Account>
+): number {
   return transactions.reduce((sum, transaction) => {
     const transactionDate = transaction.date.slice(0, 10);
     if (
       transaction.type === 'income' &&
       !isTransferTransaction(transaction) &&
+      isAccountIncludedInBudget(accountById.get(transaction.account_id)) &&
       transactionDate >= range.startDate &&
       transactionDate <= range.endDate
     ) {
@@ -207,10 +214,18 @@ function getIncomeForCycleRange(transactions: Transaction[], range: BudgetCycleR
   }, 0);
 }
 
-function getEndOfMonthSalaryIncome(transactions: Transaction[], month: string): number {
+function getEndOfMonthSalaryIncome(
+  transactions: Transaction[],
+  month: string,
+  accountById: Map<string, Account>
+): number {
   const previousMonth = shiftMonth(month, -1);
   return transactions.reduce((sum, transaction) => {
-    if (transaction.type !== 'income' || isTransferTransaction(transaction)) return sum;
+    if (
+      transaction.type !== 'income' ||
+      isTransferTransaction(transaction) ||
+      !isAccountIncludedInBudget(accountById.get(transaction.account_id))
+    ) return sum;
     const transactionDate = transaction.date.slice(0, 10);
     const transactionDay = Number(transactionDate.slice(8, 10));
     const isPreviousMonthLateIncome =
@@ -420,6 +435,10 @@ export function BudgetsView({
     () => getBudgetCycleRange(shiftMonth(selectedMonth, -2), cycleStartDay),
     [selectedMonth, cycleStartDay]
   );
+  const accountById = useMemo(
+    () => new Map(accounts.map((account) => [account.id, account])),
+    [accounts]
+  );
   const previousMonth = shiftMonth(selectedMonth, -1);
   const monthlyTransactions = useMemo(
     () =>
@@ -441,24 +460,24 @@ export function BudgetsView({
     [transactions, previousCycleRange]
   );
   const monthlyIncome = useMemo(
-    () => getIncomeForCycleRange(transactions, cycleRange),
-    [transactions, cycleRange]
+    () => getIncomeForCycleRange(transactions, cycleRange, accountById),
+    [transactions, cycleRange, accountById]
   );
   const previousCycleIncome = useMemo(
-    () => getIncomeForCycleRange(transactions, previousCycleRange),
-    [transactions, previousCycleRange]
+    () => getIncomeForCycleRange(transactions, previousCycleRange, accountById),
+    [transactions, previousCycleRange, accountById]
   );
   const cycleBeforePreviousIncome = useMemo(
-    () => getIncomeForCycleRange(transactions, cycleBeforePreviousRange),
-    [transactions, cycleBeforePreviousRange]
+    () => getIncomeForCycleRange(transactions, cycleBeforePreviousRange, accountById),
+    [transactions, cycleBeforePreviousRange, accountById]
   );
   const endOfMonthSalaryIncome = useMemo(
-    () => getEndOfMonthSalaryIncome(transactions, selectedMonth),
-    [transactions, selectedMonth]
+    () => getEndOfMonthSalaryIncome(transactions, selectedMonth, accountById),
+    [transactions, selectedMonth, accountById]
   );
   const previousEndOfMonthSalaryIncome = useMemo(
-    () => getEndOfMonthSalaryIncome(transactions, previousMonth),
-    [transactions, previousMonth]
+    () => getEndOfMonthSalaryIncome(transactions, previousMonth, accountById),
+    [transactions, previousMonth, accountById]
   );
   const automaticBudgetIncome = useMemo(() => {
     if (budgetIncomeSource === 'end_of_month_salary') return endOfMonthSalaryIncome;
@@ -475,9 +494,14 @@ export function BudgetsView({
   const previousCycleTotalUsed = useMemo(
     () =>
       previousCycleTransactions
-        .filter((transaction) => transaction.type === 'expense' && !isTransferTransaction(transaction))
+        .filter(
+          (transaction) =>
+            transaction.type === 'expense' &&
+            !isTransferTransaction(transaction) &&
+            isAccountIncludedInBudget(accountById.get(transaction.account_id))
+        )
         .reduce((sum, transaction) => sum + Number(transaction.amount), 0),
-    [previousCycleTransactions]
+    [accountById, previousCycleTransactions]
   );
   const previousMonthHasManualBudget = Object.prototype.hasOwnProperty.call(
     manualBudgetOverrides,
@@ -492,13 +516,23 @@ export function BudgetsView({
   const rolloverAmount =
     rolloverAction === 'rollover' && sisaSiklusLalu > 0 ? sisaSiklusLalu : 0;
   const totalBudget = baseBudget + rolloverAmount;
-  const totalUsed = useMemo(
+  const eligibleExpenseUsed = useMemo(
     () =>
       monthlyTransactions
-        .filter((transaction) => transaction.type === 'expense' && !isTransferTransaction(transaction))
+        .filter(
+          (transaction) =>
+            transaction.type === 'expense' &&
+            !isTransferTransaction(transaction) &&
+            isAccountIncludedInBudget(accountById.get(transaction.account_id))
+        )
         .reduce((sum, transaction) => sum + Number(transaction.amount), 0),
-    [monthlyTransactions]
+    [accountById, monthlyTransactions]
   );
+  const transferAdjustment = useMemo(
+    () => getBudgetPoolTransferAdjustment(monthlyTransactions, accounts),
+    [accounts, monthlyTransactions]
+  );
+  const totalUsed = eligibleExpenseUsed - transferAdjustment;
   const remainingBudget = totalBudget - totalUsed;
   const totalWalletBalance = accounts.reduce((sum, account) => sum + Number(account.balance ?? 0), 0);
   const totalTagihanBelumBayar = recurringBills
@@ -524,7 +558,11 @@ export function BudgetsView({
   const activeRatios = strategyId === 'custom' ? customRatios : STRATEGIES[strategyId].ratios;
   const ratiosTotal = activeRatios.needs + activeRatios.wants + activeRatios.savings;
   const ratiosAreValid = Math.abs(ratiosTotal - 100) < 0.000001;
-  const overallPercent = totalBudget > 0 ? (totalUsed / totalBudget) * 100 : totalUsed > 0 ? 100 : 0;
+  const overallPercent = totalBudget > 0
+    ? Math.max(0, (totalUsed / totalBudget) * 100)
+    : totalUsed > 0
+      ? 100
+      : 0;
   const overallProgressClass =
     overallPercent > 100 ? 'bg-red-500' : overallPercent >= 80 ? 'bg-amber-500' : 'bg-emerald-500';
 
@@ -1563,7 +1601,7 @@ export function BudgetsView({
               {formatRupiah(remainingBudget)}
             </p>
             <p className="mt-2 text-sm text-slate-300">
-              Terpakai {formatRupiah(totalUsed)} dari {formatRupiah(totalBudget)} · {formatMonthLabel(selectedMonth)}
+              Terpakai bersih {formatRupiah(totalUsed)} dari {formatRupiah(totalBudget)} · {formatMonthLabel(selectedMonth)}
             </p>
             {totalTagihanBelumBayar > 0 && (
               <p className={`mt-2 text-xs font-semibold ${freeSpendableBudget < 0 ? 'text-rose-300' : 'text-amber-200'}`}>

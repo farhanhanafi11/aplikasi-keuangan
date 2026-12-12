@@ -40,7 +40,9 @@ import {
   type BudgetCycleRange,
   type BudgetCycleStartDay,
   getBudgetCycleRange,
+  getBudgetPoolTransferAdjustment,
   getCurrentBudgetCycleMonth,
+  isAccountIncludedInBudget,
   isTransferTransaction,
   shiftMonth,
 } from '@/lib/transactionUtils';
@@ -304,7 +306,9 @@ export function DashboardView({
 
   const monthlyMetrics = useMemo(() => {
     let income = 0;
+    let budgetIncome = 0;
     let expense = 0;
+    let budgetExpense = 0;
     let needsExpense = 0;
     let wantsExpense = 0;
     let savingsActual = 0;
@@ -312,8 +316,17 @@ export function DashboardView({
     for (const transaction of cycleTransactions) {
       const amount = Number(transaction.amount);
       if (isTransferTransaction(transaction)) {
+        const isDailyToNonDailyTransfer =
+          transaction.type === 'transfer' &&
+          isAccountIncludedInBudget(accountById.get(transaction.account_id)) &&
+          !isAccountIncludedInBudget(
+            transaction.to_account_id
+              ? accountById.get(transaction.to_account_id)
+              : undefined
+          );
         if (
           transaction.type === 'transfer' &&
+          !isDailyToNonDailyTransfer &&
           /^(tabungan:|setoran tabungan:)/i.test(transaction.note?.trim() ?? '')
         ) {
           savingsActual += amount;
@@ -322,11 +335,17 @@ export function DashboardView({
       }
       if (transaction.type === 'income') {
         income += amount;
+        if (isAccountIncludedInBudget(accountById.get(transaction.account_id))) {
+          budgetIncome += amount;
+        }
         continue;
       }
       if (transaction.type !== 'expense') continue;
 
       expense += amount;
+      if (isAccountIncludedInBudget(accountById.get(transaction.account_id))) {
+        budgetExpense += amount;
+      }
       const category = transaction.category_id
         ? categoryById.get(transaction.category_id)
         : undefined;
@@ -343,8 +362,8 @@ export function DashboardView({
       }
     }
 
-    return { income, expense, needsExpense, wantsExpense, savingsActual };
-  }, [cycleTransactions, categoryById]);
+    return { income, budgetIncome, expense, budgetExpense, needsExpense, wantsExpense, savingsActual };
+  }, [cycleTransactions, categoryById, accountById]);
 
   const automaticBudgetIncome = useMemo(() => {
     const incomeInRange = (range: BudgetCycleRange) =>
@@ -353,6 +372,7 @@ export function DashboardView({
         if (
           transaction.type === 'income' &&
           !isTransferTransaction(transaction) &&
+          isAccountIncludedInBudget(accountById.get(transaction.account_id)) &&
           transactionDate >= range.startDate &&
           transactionDate <= range.endDate
         ) {
@@ -361,14 +381,18 @@ export function DashboardView({
         return sum;
       }, 0);
 
-    if (budgetIncomeSource === 'current') return monthlyMetrics.income;
+    if (budgetIncomeSource === 'current') return monthlyMetrics.budgetIncome;
     if (budgetIncomeSource === 'previous') {
       return incomeInRange(getBudgetCycleRange(shiftMonth(activeCycleMonth, -1), cycleStartDay));
     }
 
     const previousMonth = shiftMonth(activeCycleMonth, -1);
     return transactions.reduce((sum, transaction) => {
-      if (transaction.type !== 'income' || isTransferTransaction(transaction)) return sum;
+      if (
+        transaction.type !== 'income' ||
+        isTransferTransaction(transaction) ||
+        !isAccountIncludedInBudget(accountById.get(transaction.account_id))
+      ) return sum;
       const transactionDate = transaction.date.slice(0, 10);
       const day = Number(transactionDate.slice(8, 10));
       const inLatePreviousMonth = transactionDate.startsWith(previousMonth) && day >= 25;
@@ -379,7 +403,8 @@ export function DashboardView({
     activeCycleMonth,
     budgetIncomeSource,
     cycleStartDay,
-    monthlyMetrics.income,
+    monthlyMetrics.budgetIncome,
+    accountById,
     transactions,
   ]);
 
@@ -387,9 +412,14 @@ export function DashboardView({
     () => monthBudgets.reduce((sum, budget) => sum + Number(budget.amount ?? 0), 0),
     [monthBudgets]
   );
-  const budgetRemaining = monthlyBudget - monthlyMetrics.expense;
+  const transferAdjustment = useMemo(
+    () => getBudgetPoolTransferAdjustment(cycleTransactions, accounts),
+    [accounts, cycleTransactions]
+  );
+  const dailyBudgetUsed = monthlyMetrics.budgetExpense - transferAdjustment;
+  const budgetRemaining = monthlyBudget - dailyBudgetUsed;
   const budgetUsePercent =
-    monthlyBudget > 0 ? (monthlyMetrics.expense / monthlyBudget) * 100 : 0;
+    monthlyBudget > 0 ? Math.max(0, (dailyBudgetUsed / monthlyBudget) * 100) : 0;
   const budgetProgressColor =
     budgetUsePercent >= 100
       ? 'bg-rose-500'
@@ -838,7 +868,7 @@ export function DashboardView({
             <span className="ml-2 text-sm font-semibold text-slate-500">terpakai</span>
           </p>
           <p className="mt-2 text-sm font-semibold text-slate-700">
-            Terpakai {formatRupiah(monthlyMetrics.expense)} dari {formatRupiah(monthlyBudget)}
+            Terpakai bersih {formatRupiah(dailyBudgetUsed)} dari {formatRupiah(monthlyBudget)}
           </p>
           <p className={`mt-1 text-xs font-semibold ${budgetRemaining < 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
             Sisa {formatRupiah(budgetRemaining)}

@@ -18,6 +18,7 @@ export interface Account {
   user_id: string;
   name: string;
   type: AccountType;
+  include_in_budget: boolean;
   initial_balance: number;
   balance: number;
   created_at: string;

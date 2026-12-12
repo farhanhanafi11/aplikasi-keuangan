@@ -51,6 +51,7 @@ export function WalletsView({
   const [accName, setAccName] = useState('');
   const [accType, setAccType] = useState<AccountType>('bank');
   const [accBalanceInput, setAccBalanceInput] = useState('0');
+  const [includeInBudget, setIncludeInBudget] = useState(true);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [accountToDelete, setAccountToDelete] = useState<Account | null>(null);
@@ -129,6 +130,7 @@ export function WalletsView({
     setAccType(presetType ?? 'bank');
     setAccName('');
     setAccBalanceInput('0');
+    setIncludeInBudget(true);
     setModalOpen(true);
   };
 
@@ -137,6 +139,7 @@ export function WalletsView({
     setAccType(acc.type);
     setAccName(acc.name);
     setAccBalanceInput(formatNumberInput(Number(acc.initial_balance ?? 0)));
+    setIncludeInBudget(acc.include_in_budget !== false);
     setModalOpen(true);
   };
 
@@ -174,6 +177,7 @@ export function WalletsView({
             name: accName.trim(),
             type: accType,
             initial_balance: initBal,
+            include_in_budget: includeInBudget,
           })
           .eq('id', editingAccount.id)
           .eq('user_id', userId);
@@ -186,6 +190,7 @@ export function WalletsView({
           name: accName.trim(),
           type: accType,
           initial_balance: initBal,
+          include_in_budget: includeInBudget,
         });
 
         if (error) throw error;
@@ -403,7 +408,14 @@ export function WalletsView({
                               <h3 className="font-bold text-slate-800 text-base truncate">
                                 {acc.name}
                               </h3>
-                              <p className="text-[11px] text-slate-400 capitalize">{acc.type}</p>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="text-[11px] text-slate-400 capitalize">{acc.type}</p>
+                                {acc.include_in_budget === false && (
+                                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                                    Dompet Non-Harian
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           </div>
 
@@ -622,6 +634,25 @@ export function WalletsView({
                   </div>
                 )}
               </div>
+
+              <label className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                <input
+                  type="checkbox"
+                  checked={includeInBudget}
+                  onChange={(event) => setIncludeInBudget(event.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span>
+                  <span className="block text-sm font-semibold text-slate-800">
+                    Masuk Hitungan Budget Harian (Dompet Operasional)
+                  </span>
+                  <span className="mt-1 block text-xs leading-relaxed text-slate-500">
+                    Jika dimatikan, dompet ini diperlakukan sebagai rekening non-harian.
+                    Transfer dari dompet harian ke dompet ini akan mengurangi Sisa Budget
+                    Bisa Dipakai tanpa dicatat sebagai tabungan.
+                  </span>
+                </span>
+              </label>
 
               {/* MATA UANG (Pilihan baku IDR) */}
               <div>

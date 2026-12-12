@@ -1,4 +1,32 @@
-import type { Transaction } from '@/types/finance';
+import type { Account, Transaction } from '@/types/finance';
+
+export function isAccountIncludedInBudget(
+  account: Pick<Account, 'include_in_budget'> | undefined
+): boolean {
+  return account?.include_in_budget !== false;
+}
+
+export function getBudgetPoolTransferAdjustment(
+  transactions: readonly Transaction[],
+  accounts: readonly Account[]
+): number {
+  const accountById = new Map(accounts.map((account) => [account.id, account]));
+  return transactions.reduce((adjustment, transaction) => {
+    if (transaction.type !== 'transfer' || !transaction.to_account_id) return adjustment;
+
+    const sourceIncluded = isAccountIncludedInBudget(
+      accountById.get(transaction.account_id)
+    );
+    const destinationIncluded = isAccountIncludedInBudget(
+      accountById.get(transaction.to_account_id)
+    );
+    const amount = Number(transaction.amount);
+
+    if (sourceIncluded && !destinationIncluded) return adjustment - amount;
+    if (!sourceIncluded && destinationIncluded) return adjustment + amount;
+    return adjustment;
+  }, 0);
+}
 
 export function isTransferTransaction(
   transaction: { type?: Transaction['type']; note?: string | null }
