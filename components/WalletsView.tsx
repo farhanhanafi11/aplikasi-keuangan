@@ -500,10 +500,10 @@ export function WalletsView({
 
       {/* Modal Tambah / Edit Dompet (Sesuai Desain Gambar) */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg border border-slate-200 overflow-hidden my-8">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] bg-black/60 backdrop-blur-sm">
+          <div className="w-full max-w-lg max-h-[88dvh] flex flex-col overflow-hidden rounded-2xl bg-white shadow-2xl border border-slate-200">
             {/* Modal Header */}
-            <div className="px-6 py-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+            <div className="shrink-0 flex items-center justify-between px-5 py-4 border-b border-slate-800 bg-slate-50/50">
               <div>
                 <h3 className="font-bold text-lg text-slate-800">
                   {editingAccount ? 'Edit Akun Dompet' : 'Akun Baru'}
@@ -521,7 +521,8 @@ export function WalletsView({
               </button>
             </div>
 
-            <form onSubmit={handleSaveAccount} className="p-6 space-y-5">
+            <form onSubmit={handleSaveAccount} className="flex min-h-0 flex-1 flex-col">
+              <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4 overscroll-contain">
               {/* TIPE AKUN (Button Grid seperti di gambar) */}
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
@@ -673,8 +674,8 @@ export function WalletsView({
                 {ACCOUNT_TYPE_META[accType].householdRole}
               </div>
 
-              {/* Tombol Aksi */}
-              <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
+              </div>
+              <div className="shrink-0 px-5 py-3.5 border-t border-slate-800 flex items-center justify-end gap-3">
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
@@ -698,17 +699,17 @@ export function WalletsView({
 
       {selectedAccountModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] bg-slate-950/60"
           onClick={() => setSelectedAccountModal(null)}
         >
           <section
             role="dialog"
             aria-modal="true"
             aria-labelledby="wallet-detail-title"
-            className="w-full max-w-md overflow-hidden rounded-2xl bg-slate-800 p-5 text-white shadow-2xl"
+            className="flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl bg-slate-800 p-5 text-white shadow-2xl"
             onClick={(event) => event.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-3">
+            <div className="shrink-0 flex items-start justify-between gap-3">
               <div className="flex min-w-0 items-center gap-4">
                 <div className="rounded-2xl border border-slate-600 p-3 text-slate-200">
                   {renderIcon(selectedAccountModal.type, 'h-6 w-6')}
@@ -732,6 +733,7 @@ export function WalletsView({
               </button>
             </div>
 
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             <div className="py-5 text-center">
               <p className="text-xs font-medium uppercase tracking-wider text-slate-400">Total Saldo</p>
               <p className="mt-1 text-4xl font-extrabold text-emerald-400">
@@ -788,7 +790,8 @@ export function WalletsView({
               </div>
             </div>
 
-            <div className="mt-5 grid gap-2.5">
+            </div>
+            <div className="shrink-0 mt-5 grid gap-2.5">
               <button
                 type="button"
                 onClick={() => {
