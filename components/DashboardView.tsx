@@ -37,13 +37,22 @@ import { renderCategoryIcon } from '@/lib/categoryIcons';
 import { getUserStorageItem, getUserStorageKey } from '@/lib/userStorage';
 import { FEATURE_NAV_ITEMS, type MobileMenuId } from '@/lib/navigation';
 import {
+  type BudgetIncomeSource,
+  type BudgetRolloverAction,
   type BudgetCycleRange,
   type BudgetCycleStartDay,
+  getBudgetBaseBudget,
+  getBudgetCycleIncome,
   getBudgetCycleRange,
-  getBudgetPoolTransferAdjustment,
+  getBudgetIncomeForSource,
+  getBudgetTotalWithRollover,
   getCurrentBudgetCycleMonth,
+  getEligibleBudgetExpenseUsed,
+  getEndOfMonthSalaryIncome,
+  getNetBudgetUsed,
   isAccountIncludedInBudget,
   isTransferTransaction,
+  parseManualBudgetOverrides,
   shiftMonth,
 } from '@/lib/transactionUtils';
 import type { Account, Budget, BudgetPillar, Category, NavTab, SavingsGoal, Transaction } from '@/types/finance';
@@ -190,8 +199,6 @@ function formatCycleRangeLabel(range: BudgetCycleRange): string {
   return `${startLabel} – ${endLabel}`;
 }
 
-type BudgetIncomeSource = 'current' | 'previous' | 'end_of_month_salary';
-
 export function DashboardView({
   userId,
   userEmail,
@@ -211,6 +218,8 @@ export function DashboardView({
 }: DashboardViewProps) {
   const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthYear());
   const [budgetIncomeSource, setBudgetIncomeSource] = useState<BudgetIncomeSource>('current');
+  const [manualBudgetOverrides, setManualBudgetOverrides] = useState<Record<string, number>>({});
+  const [rolloverAction, setRolloverAction] = useState<BudgetRolloverAction>(null);
   const [hideBalances, setHideBalances] = useState(false);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
 
@@ -258,6 +267,51 @@ export function DashboardView({
   const daysInSelectedMonth = getDaysInMonth(selectedMonth);
   const today = new Date();
   const activeCycleMonth = getCurrentBudgetCycleMonth(cycleStartDay, today);
+  const manualBudgetStorageKey = `monthly-budget-overrides:${userId}`;
+  const rolloverStorageKey = `budget_rollover_action_${activeCycleMonth}`;
+  useEffect(() => {
+    const readBudgetSettings = () => {
+      try {
+        const saved = window.localStorage.getItem(manualBudgetStorageKey);
+        setManualBudgetOverrides(parseManualBudgetOverrides(saved));
+      } catch (error: unknown) {
+        const message =
+          error instanceof Error ? error.message : 'Gagal membaca budget manual tersimpan.';
+        onToast('error', message);
+        setManualBudgetOverrides({});
+      }
+
+      try {
+        const saved = getUserStorageItem(rolloverStorageKey, userId);
+        if (saved !== null && saved !== 'rollover' && saved !== 'saved' && saved !== 'ignored') {
+          throw new Error('Pilihan sisa budget siklus lalu tersimpan tidak valid.');
+        }
+        setRolloverAction((saved as BudgetRolloverAction | null) ?? null);
+      } catch (error: unknown) {
+        const message =
+          error instanceof Error ? error.message : 'Gagal membaca alokasi sisa budget.';
+        onToast('error', message);
+        setRolloverAction(null);
+      }
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (
+        event.key === null ||
+        event.key === manualBudgetStorageKey ||
+        event.key === getUserStorageKey(rolloverStorageKey, userId)
+      ) {
+        readBudgetSettings();
+      }
+    };
+
+    readBudgetSettings();
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener('budget-cycle-settings-changed', readBudgetSettings);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('budget-cycle-settings-changed', readBudgetSettings);
+    };
+  }, [activeCycleMonth, manualBudgetStorageKey, onToast, rolloverStorageKey, userId]);
   const cycleRange = useMemo(
     () => getBudgetCycleRange(activeCycleMonth, cycleStartDay),
     [activeCycleMonth, cycleStartDay]
@@ -299,6 +353,46 @@ export function DashboardView({
       }),
     [transactions, cycleRange]
   );
+  const previousMonth = shiftMonth(activeCycleMonth, -1);
+  const previousCycleRange = useMemo(
+    () => getBudgetCycleRange(previousMonth, cycleStartDay),
+    [cycleStartDay, previousMonth]
+  );
+  const cycleBeforePreviousRange = useMemo(
+    () => getBudgetCycleRange(shiftMonth(activeCycleMonth, -2), cycleStartDay),
+    [activeCycleMonth, cycleStartDay]
+  );
+  const previousCycleTransactions = useMemo(
+    () =>
+      transactions.filter((transaction) => {
+        const transactionDate = transaction.date.slice(0, 10);
+        return (
+          transactionDate >= previousCycleRange.startDate &&
+          transactionDate <= previousCycleRange.endDate
+        );
+      }),
+    [previousCycleRange, transactions]
+  );
+  const currentCycleIncome = useMemo(
+    () => getBudgetCycleIncome(transactions, cycleRange, accounts),
+    [accounts, cycleRange, transactions]
+  );
+  const previousCycleIncome = useMemo(
+    () => getBudgetCycleIncome(transactions, previousCycleRange, accounts),
+    [accounts, previousCycleRange, transactions]
+  );
+  const cycleBeforePreviousIncome = useMemo(
+    () => getBudgetCycleIncome(transactions, cycleBeforePreviousRange, accounts),
+    [accounts, cycleBeforePreviousRange, transactions]
+  );
+  const endOfMonthSalaryIncome = useMemo(
+    () => getEndOfMonthSalaryIncome(transactions, activeCycleMonth, accounts),
+    [accounts, activeCycleMonth, transactions]
+  );
+  const previousEndOfMonthSalaryIncome = useMemo(
+    () => getEndOfMonthSalaryIncome(transactions, previousMonth, accounts),
+    [accounts, previousMonth, transactions]
+  );
   const monthBudgets = useMemo(
     () => budgets.filter((budget) => budget.month === activeCycleMonth),
     [budgets, activeCycleMonth]
@@ -306,9 +400,7 @@ export function DashboardView({
 
   const monthlyMetrics = useMemo(() => {
     let income = 0;
-    let budgetIncome = 0;
     let expense = 0;
-    let budgetExpense = 0;
     let needsExpense = 0;
     let wantsExpense = 0;
     let savingsActual = 0;
@@ -335,17 +427,11 @@ export function DashboardView({
       }
       if (transaction.type === 'income') {
         income += amount;
-        if (isAccountIncludedInBudget(accountById.get(transaction.account_id))) {
-          budgetIncome += amount;
-        }
         continue;
       }
       if (transaction.type !== 'expense') continue;
 
       expense += amount;
-      if (isAccountIncludedInBudget(accountById.get(transaction.account_id))) {
-        budgetExpense += amount;
-      }
       const category = transaction.category_id
         ? categoryById.get(transaction.category_id)
         : undefined;
@@ -362,64 +448,49 @@ export function DashboardView({
       }
     }
 
-    return { income, budgetIncome, expense, budgetExpense, needsExpense, wantsExpense, savingsActual };
+    return { income, expense, needsExpense, wantsExpense, savingsActual };
   }, [cycleTransactions, categoryById, accountById]);
 
-  const automaticBudgetIncome = useMemo(() => {
-    const incomeInRange = (range: BudgetCycleRange) =>
-      transactions.reduce((sum, transaction) => {
-        const transactionDate = transaction.date.slice(0, 10);
-        if (
-          transaction.type === 'income' &&
-          !isTransferTransaction(transaction) &&
-          isAccountIncludedInBudget(accountById.get(transaction.account_id)) &&
-          transactionDate >= range.startDate &&
-          transactionDate <= range.endDate
-        ) {
-          return sum + Number(transaction.amount);
-        }
-        return sum;
-      }, 0);
-
-    if (budgetIncomeSource === 'current') return monthlyMetrics.budgetIncome;
-    if (budgetIncomeSource === 'previous') {
-      return incomeInRange(getBudgetCycleRange(shiftMonth(activeCycleMonth, -1), cycleStartDay));
-    }
-
-    const previousMonth = shiftMonth(activeCycleMonth, -1);
-    return transactions.reduce((sum, transaction) => {
-      if (
-        transaction.type !== 'income' ||
-        isTransferTransaction(transaction) ||
-        !isAccountIncludedInBudget(accountById.get(transaction.account_id))
-      ) return sum;
-      const transactionDate = transaction.date.slice(0, 10);
-      const day = Number(transactionDate.slice(8, 10));
-      const inLatePreviousMonth = transactionDate.startsWith(previousMonth) && day >= 25;
-      const inEarlyActiveMonth = transactionDate.startsWith(activeCycleMonth) && day <= 24;
-      return inLatePreviousMonth || inEarlyActiveMonth ? sum + Number(transaction.amount) : sum;
-    }, 0);
-  }, [
-    activeCycleMonth,
+  const automaticBudgetIncome = getBudgetIncomeForSource(
     budgetIncomeSource,
-    cycleStartDay,
-    monthlyMetrics.budgetIncome,
-    accountById,
-    transactions,
-  ]);
-
-  const monthlyBudget = useMemo(
-    () => monthBudgets.reduce((sum, budget) => sum + Number(budget.amount ?? 0), 0),
-    [monthBudgets]
+    currentCycleIncome,
+    previousCycleIncome,
+    endOfMonthSalaryIncome
   );
-  const transferAdjustment = useMemo(
-    () => getBudgetPoolTransferAdjustment(cycleTransactions, accounts),
-    [accounts, cycleTransactions]
+  const previousAutomaticBudgetIncome = getBudgetIncomeForSource(
+    budgetIncomeSource,
+    previousCycleIncome,
+    cycleBeforePreviousIncome,
+    previousEndOfMonthSalaryIncome
   );
-  const dailyBudgetUsed = monthlyMetrics.budgetExpense - transferAdjustment;
+  const previousCycleUsed = useMemo(
+    () => getEligibleBudgetExpenseUsed(previousCycleTransactions, accounts),
+    [accounts, previousCycleTransactions]
+  );
+  const baseBudget = getBudgetBaseBudget(
+    activeCycleMonth,
+    automaticBudgetIncome,
+    manualBudgetOverrides
+  );
+  const previousBudget = getBudgetBaseBudget(
+    previousMonth,
+    previousAutomaticBudgetIncome,
+    manualBudgetOverrides
+  );
+  const monthlyBudget = getBudgetTotalWithRollover(
+    baseBudget,
+    previousBudget,
+    previousCycleUsed,
+    rolloverAction === 'rollover'
+  );
+  const dailyBudgetUsed = getNetBudgetUsed(cycleTransactions, accounts);
   const budgetRemaining = monthlyBudget - dailyBudgetUsed;
   const budgetUsePercent =
-    monthlyBudget > 0 ? Math.max(0, (dailyBudgetUsed / monthlyBudget) * 100) : 0;
+    monthlyBudget > 0
+      ? Math.max(0, (dailyBudgetUsed / monthlyBudget) * 100)
+      : dailyBudgetUsed > 0
+        ? 100
+        : 0;
   const budgetProgressColor =
     budgetUsePercent >= 100
       ? 'bg-rose-500'

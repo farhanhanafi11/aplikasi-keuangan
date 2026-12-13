@@ -43,13 +43,21 @@ import {
   setUserStorageItem,
 } from '@/lib/userStorage';
 import {
-  type BudgetCycleRange,
+  type BudgetIncomeSource,
+  type BudgetRolloverAction,
   type BudgetCycleStartDay,
+  getBudgetCycleIncome,
   getBudgetCycleRange,
+  getBudgetBaseBudget,
+  getBudgetIncomeForSource,
+  getBudgetTotalWithRollover,
   getCurrentBudgetCycleMonth,
-  getBudgetPoolTransferAdjustment,
+  getEligibleBudgetExpenseUsed,
+  getEndOfMonthSalaryIncome,
+  getNetBudgetUsed,
   isAccountIncludedInBudget,
   isTransferTransaction,
+  parseManualBudgetOverrides,
   shiftMonth,
 } from '@/lib/transactionUtils';
 
@@ -71,9 +79,6 @@ type StrategyId = 'balanced' | 'goals' | 'acceleration' | 'custom';
 type AllocationMethod = 'equal' | 'proportional';
 type PillarRatios = Record<BudgetPillar, number>;
 type ModalType = 'category' | 'budget' | 'total' | 'allocation' | 'overage' | null;
-type BudgetIncomeSource = 'current' | 'previous' | 'end_of_month_salary';
-type RolloverAction = 'rollover' | 'saved' | 'ignored';
-
 interface UsageChartCategory {
   id: string;
   name: string;
@@ -194,51 +199,6 @@ function formatCycleRangeLabel(startDate: string, endDate: string): string {
   return `${startLabel} – ${endLabel}`;
 }
 
-function getIncomeForCycleRange(
-  transactions: Transaction[],
-  range: BudgetCycleRange,
-  accountById: Map<string, Account>
-): number {
-  return transactions.reduce((sum, transaction) => {
-    const transactionDate = transaction.date.slice(0, 10);
-    if (
-      transaction.type === 'income' &&
-      !isTransferTransaction(transaction) &&
-      isAccountIncludedInBudget(accountById.get(transaction.account_id)) &&
-      transactionDate >= range.startDate &&
-      transactionDate <= range.endDate
-    ) {
-      return sum + Number(transaction.amount);
-    }
-    return sum;
-  }, 0);
-}
-
-function getEndOfMonthSalaryIncome(
-  transactions: Transaction[],
-  month: string,
-  accountById: Map<string, Account>
-): number {
-  const previousMonth = shiftMonth(month, -1);
-  return transactions.reduce((sum, transaction) => {
-    if (
-      transaction.type !== 'income' ||
-      isTransferTransaction(transaction) ||
-      !isAccountIncludedInBudget(accountById.get(transaction.account_id))
-    ) return sum;
-    const transactionDate = transaction.date.slice(0, 10);
-    const transactionDay = Number(transactionDate.slice(8, 10));
-    const isPreviousMonthLateIncome =
-      transactionDate.startsWith(previousMonth) && transactionDay >= 25;
-    const isCurrentMonthEarlyIncome =
-      transactionDate.startsWith(month) && transactionDay >= 1 && transactionDay <= 24;
-    if (isPreviousMonthLateIncome || isCurrentMonthEarlyIncome) {
-      return sum + Number(transaction.amount);
-    }
-    return sum;
-  }, 0);
-}
-
 export function BudgetsView({
   userId,
   accounts,
@@ -263,7 +223,7 @@ export function BudgetsView({
   const [cycleSettingsError, setCycleSettingsError] = useState<string | null>(null);
   const [rolloverState, setRolloverState] = useState<{
     month: string;
-    action: RolloverAction | null;
+    action: BudgetRolloverAction;
   }>({ month: '', action: null });
   const [strategyId, setStrategyId] = useState<StrategyId>('balanced');
   const [customRatios, setCustomRatios] = useState<PillarRatios>({
@@ -335,7 +295,7 @@ export function BudgetsView({
       }
       setRolloverState({
         month: selectedMonth,
-        action: (saved as RolloverAction | null) ?? null,
+        action: (saved as BudgetRolloverAction | null) ?? null,
       });
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Gagal membaca alokasi sisa budget.';
@@ -356,6 +316,7 @@ export function BudgetsView({
       } else {
         removeUserStorageItem(`budget_rollover_action_${selectedMonth}`, userId);
       }
+      window.dispatchEvent(new Event('budget-cycle-settings-changed'));
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Gagal menyimpan alokasi sisa budget.';
       onToast('error', message);
@@ -365,21 +326,7 @@ export function BudgetsView({
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(manualBudgetStorageKey);
-      if (saved) {
-        const parsed: unknown = JSON.parse(saved);
-        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-          throw new Error('Format penyimpanan budget manual tidak valid.');
-        }
-
-        const overrides: Record<string, number> = {};
-        for (const [month, amount] of Object.entries(parsed)) {
-          if (!/^\d{4}-\d{2}$/.test(month) || typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0) {
-            throw new Error('Data budget manual yang tersimpan tidak valid.');
-          }
-          overrides[month] = amount;
-        }
-        setManualBudgetOverrides(overrides);
-      }
+      setManualBudgetOverrides(parseManualBudgetOverrides(saved));
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Gagal membaca budget manual tersimpan.';
       onToast('error', message);
@@ -392,6 +339,7 @@ export function BudgetsView({
     if (!manualOverridesLoaded) return;
     try {
       window.localStorage.setItem(manualBudgetStorageKey, JSON.stringify(manualBudgetOverrides));
+      window.dispatchEvent(new Event('budget-cycle-settings-changed'));
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Gagal menyimpan budget manual.';
       onToast('error', message);
@@ -460,37 +408,45 @@ export function BudgetsView({
     [transactions, previousCycleRange]
   );
   const monthlyIncome = useMemo(
-    () => getIncomeForCycleRange(transactions, cycleRange, accountById),
-    [transactions, cycleRange, accountById]
+    () => getBudgetCycleIncome(transactions, cycleRange, accounts),
+    [transactions, cycleRange, accounts]
   );
   const previousCycleIncome = useMemo(
-    () => getIncomeForCycleRange(transactions, previousCycleRange, accountById),
-    [transactions, previousCycleRange, accountById]
+    () => getBudgetCycleIncome(transactions, previousCycleRange, accounts),
+    [transactions, previousCycleRange, accounts]
   );
   const cycleBeforePreviousIncome = useMemo(
-    () => getIncomeForCycleRange(transactions, cycleBeforePreviousRange, accountById),
-    [transactions, cycleBeforePreviousRange, accountById]
+    () => getBudgetCycleIncome(transactions, cycleBeforePreviousRange, accounts),
+    [transactions, cycleBeforePreviousRange, accounts]
   );
   const endOfMonthSalaryIncome = useMemo(
-    () => getEndOfMonthSalaryIncome(transactions, selectedMonth, accountById),
-    [transactions, selectedMonth, accountById]
+    () => getEndOfMonthSalaryIncome(transactions, selectedMonth, accounts),
+    [transactions, selectedMonth, accounts]
   );
   const previousEndOfMonthSalaryIncome = useMemo(
-    () => getEndOfMonthSalaryIncome(transactions, previousMonth, accountById),
-    [transactions, previousMonth, accountById]
+    () => getEndOfMonthSalaryIncome(transactions, previousMonth, accounts),
+    [transactions, previousMonth, accounts]
   );
   const automaticBudgetIncome = useMemo(() => {
-    if (budgetIncomeSource === 'end_of_month_salary') return endOfMonthSalaryIncome;
-    return budgetIncomeSource === 'current' ? monthlyIncome : previousCycleIncome;
+    return getBudgetIncomeForSource(
+      budgetIncomeSource,
+      monthlyIncome,
+      previousCycleIncome,
+      endOfMonthSalaryIncome
+    );
   }, [budgetIncomeSource, endOfMonthSalaryIncome, monthlyIncome, previousCycleIncome]);
-  const previousAutomaticBudgetIncome =
-    budgetIncomeSource === 'end_of_month_salary'
-      ? previousEndOfMonthSalaryIncome
-      : budgetIncomeSource === 'current'
-        ? previousCycleIncome
-        : cycleBeforePreviousIncome;
+  const previousAutomaticBudgetIncome = getBudgetIncomeForSource(
+    budgetIncomeSource,
+    previousCycleIncome,
+    cycleBeforePreviousIncome,
+    previousEndOfMonthSalaryIncome
+  );
   const hasManualTotal = Object.prototype.hasOwnProperty.call(manualBudgetOverrides, selectedMonth);
-  const baseBudget = hasManualTotal ? manualBudgetOverrides[selectedMonth] : automaticBudgetIncome;
+  const baseBudget = getBudgetBaseBudget(
+    selectedMonth,
+    automaticBudgetIncome,
+    manualBudgetOverrides
+  );
   const previousCycleTotalUsed = useMemo(
     () =>
       previousCycleTransactions
@@ -503,36 +459,26 @@ export function BudgetsView({
         .reduce((sum, transaction) => sum + Number(transaction.amount), 0),
     [accountById, previousCycleTransactions]
   );
-  const previousMonthHasManualBudget = Object.prototype.hasOwnProperty.call(
-    manualBudgetOverrides,
-    previousMonth
+  const totalBudgetSiklusLalu = getBudgetBaseBudget(
+    previousMonth,
+    previousAutomaticBudgetIncome,
+    manualBudgetOverrides
   );
-  const totalBudgetSiklusLalu = previousMonthHasManualBudget
-    ? manualBudgetOverrides[previousMonth]
-    : previousAutomaticBudgetIncome;
   const sisaSiklusLalu = totalBudgetSiklusLalu - previousCycleTotalUsed;
   const rolloverAction =
     rolloverState.month === selectedMonth ? rolloverState.action : null;
   const rolloverAmount =
     rolloverAction === 'rollover' && sisaSiklusLalu > 0 ? sisaSiklusLalu : 0;
-  const totalBudget = baseBudget + rolloverAmount;
-  const eligibleExpenseUsed = useMemo(
-    () =>
-      monthlyTransactions
-        .filter(
-          (transaction) =>
-            transaction.type === 'expense' &&
-            !isTransferTransaction(transaction) &&
-            isAccountIncludedInBudget(accountById.get(transaction.account_id))
-        )
-        .reduce((sum, transaction) => sum + Number(transaction.amount), 0),
-    [accountById, monthlyTransactions]
+  const totalBudget = getBudgetTotalWithRollover(
+    baseBudget,
+    totalBudgetSiklusLalu,
+    previousCycleTotalUsed,
+    rolloverAction === 'rollover'
   );
-  const transferAdjustment = useMemo(
-    () => getBudgetPoolTransferAdjustment(monthlyTransactions, accounts),
+  const totalUsed = useMemo(
+    () => getNetBudgetUsed(monthlyTransactions, accounts),
     [accounts, monthlyTransactions]
   );
-  const totalUsed = eligibleExpenseUsed - transferAdjustment;
   const remainingBudget = totalBudget - totalUsed;
   const totalWalletBalance = accounts.reduce((sum, account) => sum + Number(account.balance ?? 0), 0);
   const totalTagihanBelumBayar = recurringBills
