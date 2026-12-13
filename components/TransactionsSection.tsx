@@ -11,6 +11,7 @@ import {
 import type { BudgetPillar, TransactionType } from '@/types/finance';
 import { renderCategoryIcon, CATEGORY_ICON_OPTIONS } from '@/lib/categoryIcons';
 import { isTransferTransaction } from '@/lib/transactionUtils';
+import { useExitAnimation } from '@/lib/useExitAnimation';
 import { CustomDatePicker, normalizeDateString } from './CustomDatePicker';
 
 interface Account {
@@ -75,6 +76,7 @@ interface TransactionsSectionProps {
     | { mode: 'edit'; transaction: Transaction }
     | null;
   onConsumeExternalTransactionRequest?: () => void;
+  onModalOpenChange?: (isOpen: boolean) => void;
 }
 
 const formatRupiah = (num: number): string => {
@@ -142,6 +144,7 @@ export default function TransactionsSection({
   pageVisible,
   externalTransactionRequest,
   onConsumeExternalTransactionRequest,
+  onModalOpenChange,
 }: TransactionsSectionProps) {
   const [defaultFilterRange] = useState(() => {
     const today = new Date();
@@ -165,6 +168,15 @@ export default function TransactionsSection({
 
   // Modal & Form states
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
+  const finishCloseTransactionModal = useCallback(() => {
+    setIsModalOpen(false);
+    onModalOpenChange?.(false);
+  }, [onModalOpenChange]);
+  const {
+    isExiting: isModalClosing,
+    close: closeTransactionModal,
+    cancel: cancelTransactionModalClose,
+  } = useExitAnimation(finishCloseTransactionModal);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [activeTab, setActiveTab] = useState<'expense' | 'income' | 'savings' | 'transfer'>('expense');
   const [formAmount, setFormAmount] = useState<string>('');
@@ -271,6 +283,7 @@ export default function TransactionsSection({
     type: TransactionType = 'expense',
     defaultDate?: string
   ) => {
+    cancelTransactionModalClose();
     setEditingTransaction(null);
     setActiveTab(type === 'transfer' ? 'transfer' : type);
     setFormAmount('');
@@ -287,9 +300,11 @@ export default function TransactionsSection({
     setFormAdminFee('');
     setFormError('');
     setIsModalOpen(true);
-  }, [accounts, savingsGoals]);
+    onModalOpenChange?.(true);
+  }, [accounts, cancelTransactionModalClose, onModalOpenChange, savingsGoals]);
 
   const openEditModal = useCallback((tx: Transaction) => {
+    cancelTransactionModalClose();
     setEditingTransaction(tx);
     if (isTransferTransaction(tx)) setActiveTab('transfer');
     else if (tx.type === 'expense') setActiveTab('expense');
@@ -306,7 +321,8 @@ export default function TransactionsSection({
     setFormAdminFee('');
     setFormError('');
     setIsModalOpen(true);
-  }, []);
+    onModalOpenChange?.(true);
+  }, [cancelTransactionModalClose, onModalOpenChange]);
 
   useEffect(() => {
     if (!externalTransactionRequest) return;
@@ -449,7 +465,7 @@ export default function TransactionsSection({
       }
 
       await Promise.all([fetchTransactions(), onRefreshData()]);
-      setIsModalOpen(false);
+      closeTransactionModal();
     } catch (err: any) {
       setFormError(err.message || 'Terjadi kesalahan saat menyimpan transaksi.');
     } finally {
@@ -948,7 +964,7 @@ export default function TransactionsSection({
             Tidak ada transaksi pada rentang tanggal ini.
           </div>
         ) : (
-          sortedDateKeys.map((dateKey) => {
+          sortedDateKeys.map((dateKey, groupIndex) => {
             const txs = groupedTransactions[dateKey];
             const isCollapsed = collapsedGroups[dateKey] || false;
             const groupTotal = getGroupTotal(txs);
@@ -956,7 +972,8 @@ export default function TransactionsSection({
             return (
               <div
                 key={dateKey}
-                className="overflow-hidden rounded-2xl border border-white/[0.08] bg-slate-800/45 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)]"
+                className="animate-stagger overflow-hidden rounded-2xl border border-white/[0.08] bg-slate-800/45 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)]"
+                style={{ '--stagger-index': Math.min(groupIndex, 5) } as React.CSSProperties}
               >
                 {/* Group Header */}
                 <div
@@ -1171,10 +1188,18 @@ export default function TransactionsSection({
                                 {formatRupiah(Number(tx.amount))}
                               </span>
                             </button>
-                            {selectedTxId === tx.id && (
+                            <div
+                              aria-hidden={selectedTxId !== tx.id}
+                              className={`overflow-hidden transition-all duration-200 ease-out ${
+                                selectedTxId === tx.id
+                                  ? 'max-h-20 opacity-100'
+                                  : 'pointer-events-none max-h-0 opacity-0'
+                              }`}
+                            >
                               <div className="flex gap-2 px-3 pb-3">
                                 <button
                                   type="button"
+                                  tabIndex={selectedTxId === tx.id ? 0 : -1}
                                   onClick={() => {
                                     setSelectedTxId(null);
                                     openEditModal(tx);
@@ -1186,6 +1211,7 @@ export default function TransactionsSection({
                                 </button>
                                 <button
                                   type="button"
+                                  tabIndex={selectedTxId === tx.id ? 0 : -1}
                                   onClick={() => {
                                     setSelectedTxId(null);
                                     void handleDeleteTransaction(tx);
@@ -1196,7 +1222,7 @@ export default function TransactionsSection({
                                   Hapus
                                 </button>
                               </div>
-                            )}
+                            </div>
                           </div>
                         </div>
                       );
@@ -1213,14 +1239,21 @@ export default function TransactionsSection({
       {/* Modal New / Edit Transaction */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg overflow-hidden border border-slate-100 my-8">
+          <div
+            className={`bg-white rounded-3xl shadow-2xl w-full max-w-lg overflow-hidden border border-slate-100 my-8 ${
+              isModalClosing
+                ? 'animate-[modalOut_160ms_ease-out_both]'
+                : 'animate-[modalIn_0.22s_var(--ease-spring)_both]'
+            }`}
+          >
             {/* Modal Header */}
             <div className="flex items-center justify-between px-6 py-5 border-b border-slate-100 bg-slate-50/50">
               <h2 className="text-lg font-bold text-slate-800">
                 {editingTransaction ? 'Edit Transaksi' : 'Transaksi Baru'}
               </h2>
               <button
-                onClick={() => setIsModalOpen(false)}
+                type="button"
+                onClick={closeTransactionModal}
                 className="p-2 text-slate-400 hover:text-slate-600 rounded-xl hover:bg-slate-100 transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />

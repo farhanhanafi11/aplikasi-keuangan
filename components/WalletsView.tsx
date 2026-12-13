@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
   Banknote,
@@ -24,6 +24,7 @@ import {
   parseNumberInput,
 } from '@/lib/format';
 import { isTransferTransaction } from '@/lib/transactionUtils';
+import { useExitAnimation } from '@/lib/useExitAnimation';
 import type { Account, AccountType, Transaction, TransactionType } from '@/types/finance';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -46,6 +47,12 @@ export function WalletsView({
 }: WalletsViewProps) {
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
+  const finishCloseWalletModal = useCallback(() => setModalOpen(false), []);
+  const {
+    isExiting: isWalletModalClosing,
+    close: closeWalletModal,
+    cancel: cancelWalletModalClose,
+  } = useExitAnimation(finishCloseWalletModal);
   const [selectedAccountModal, setSelectedAccountModal] = useState<Account | null>(null);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [accName, setAccName] = useState('');
@@ -126,6 +133,7 @@ export function WalletsView({
       .slice(0, 3);
   };
   const openAddModal = (presetType?: AccountType) => {
+    cancelWalletModalClose();
     setEditingAccount(null);
     setAccType(presetType ?? 'bank');
     setAccName('');
@@ -135,6 +143,7 @@ export function WalletsView({
   };
 
   const openEditModal = (acc: Account) => {
+    cancelWalletModalClose();
     setEditingAccount(acc);
     setAccType(acc.type);
     setAccName(acc.name);
@@ -197,7 +206,7 @@ export function WalletsView({
         onToast('success', `Dompet baru "${accName.trim()}" berhasil ditambahkan.`);
       }
 
-      setModalOpen(false);
+      closeWalletModal();
       await onRefresh();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Gagal menyimpan dompet.';
@@ -501,7 +510,13 @@ export function WalletsView({
       {/* Modal Tambah / Edit Dompet (Sesuai Desain Gambar) */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] bg-black/60 backdrop-blur-sm">
-          <div className="w-full max-w-lg max-h-[88dvh] flex flex-col overflow-hidden rounded-2xl bg-white shadow-2xl border border-slate-200">
+          <div
+            className={`w-full max-w-lg max-h-[88dvh] flex flex-col overflow-hidden rounded-2xl bg-white shadow-2xl border border-slate-200 ${
+              isWalletModalClosing
+                ? 'animate-[modalOut_160ms_ease-out_both]'
+                : 'animate-[modalIn_0.22s_var(--ease-spring)_both]'
+            }`}
+          >
             {/* Modal Header */}
             <div className="shrink-0 flex items-center justify-between px-5 py-4 border-b border-slate-800 bg-slate-50/50">
               <div>
@@ -514,7 +529,7 @@ export function WalletsView({
               </div>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={closeWalletModal}
                 className="p-2 text-slate-400 hover:text-slate-600 rounded-xl hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -678,7 +693,7 @@ export function WalletsView({
               <div className="shrink-0 px-5 py-3.5 border-t border-slate-800 flex items-center justify-end gap-3">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={closeWalletModal}
                   className="px-5 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition cursor-pointer"
                 >
                   Batal

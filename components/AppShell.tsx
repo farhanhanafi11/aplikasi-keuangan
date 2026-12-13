@@ -42,6 +42,7 @@ import {
   type BudgetCycleStartDay,
 } from '@/lib/transactionUtils';
 import { setUserStorageItem } from '@/lib/userStorage';
+import { useExitAnimation } from '@/lib/useExitAnimation';
 import { DashboardView } from './DashboardView';
 import { WalletsView } from './WalletsView';
 import { BudgetsView } from './BudgetsView';
@@ -71,6 +72,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     DEFAULT_MOBILE_BOTTOM_MENUS
   );
   const [isMobileMenuSettingsOpen, setIsMobileMenuSettingsOpen] = useState(false);
+  const [isTransactionModalOpen, setIsTransactionModalOpen] = useState(false);
   const [dataLoading, setDataLoading] = useState(true);
   const [cycleStartDay, setCycleStartDay] = useState<BudgetCycleStartDay>(1);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -92,6 +94,15 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     | { mode: 'edit'; transaction: Transaction }
     | null
   >(null);
+  const finishCloseMobileMenuSettings = useCallback(
+    () => setIsMobileMenuSettingsOpen(false),
+    []
+  );
+  const {
+    isExiting: isMobileMenuSettingsClosing,
+    close: closeMobileMenuSettings,
+    cancel: cancelMobileMenuSettingsClose,
+  } = useExitAnimation(finishCloseMobileMenuSettings);
 
   // Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -227,6 +238,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
   );
 
   const openMobileMenuSettings = () => {
+    cancelMobileMenuSettingsClose();
     setDraftMobileGridMenus([...mobileGridMenus]);
     setDraftMobileBottomMenus([...mobileBottomMenus]);
     setIsMobileMenuSettingsOpen(true);
@@ -287,7 +299,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
       return;
     }
 
-    setIsMobileMenuSettingsOpen(false);
+    closeMobileMenuSettings();
     addToast('success', 'Pengaturan menu berhasil disimpan.');
   };
 
@@ -415,6 +427,9 @@ export function AppShell({ user, onLogout }: AppShellProps) {
   const consumeTransactionModalRequest = useCallback(() => {
     setTransactionModalRequest(null);
   }, []);
+  const handleTransactionModalOpenChange = useCallback((isOpen: boolean) => {
+    setIsTransactionModalOpen(isOpen);
+  }, []);
 
   const renderMobileBottomMenu = (menuId: MobileMenuId | undefined, slot: number) => {
     const item = FEATURE_NAV_ITEMS.find((candidate) => candidate.id === menuId);
@@ -429,8 +444,8 @@ export function AppShell({ user, onLogout }: AppShellProps) {
         key={item.id}
         type="button"
         onClick={() => setActiveTab(item.id)}
-        className={`flex h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-medium ${
-          isActive ? 'text-emerald-300' : 'text-slate-400'
+        className={`btn-spring flex h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-medium transition-all duration-300 ease-out ${
+          isActive ? 'bg-emerald-500/15 text-emerald-300' : 'text-slate-400'
         }`}
       >
         <Icon className={`h-5 w-5 ${isActive ? 'text-emerald-400' : 'text-slate-500'}`} />
@@ -666,6 +681,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                 pageVisible={activeTab === 'transactions'}
                 externalTransactionRequest={transactionModalRequest}
                 onConsumeExternalTransactionRequest={consumeTransactionModalRequest}
+                onModalOpenChange={handleTransactionModalOpenChange}
               />
             </>
           )}
@@ -677,8 +693,10 @@ export function AppShell({ user, onLogout }: AppShellProps) {
         <button
           type="button"
           onClick={() => setActiveTab('dashboard')}
-          className={`flex h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-medium ${
-            activeTab === 'dashboard' ? 'text-emerald-300' : 'text-slate-400'
+          className={`btn-spring flex h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-medium transition-all duration-300 ease-out ${
+            activeTab === 'dashboard'
+              ? 'bg-emerald-500/15 text-emerald-300'
+              : 'text-slate-400'
           }`}
         >
           <LayoutDashboard className={`h-5 w-5 ${activeTab === 'dashboard' ? 'text-emerald-400' : 'text-slate-500'}`} />
@@ -689,10 +707,14 @@ export function AppShell({ user, onLogout }: AppShellProps) {
           type="button"
           aria-label="Catat transaksi"
           onClick={() => handleOpenAddTx()}
-          className="relative -mt-7 flex h-[4.25rem] min-w-0 flex-col items-center justify-center gap-1 text-[10px] font-semibold text-emerald-300"
+          className="btn-spring relative -mt-7 flex h-[4.25rem] min-w-0 flex-col items-center justify-center gap-1 text-[10px] font-semibold text-emerald-300"
         >
           <span className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-500 text-white shadow-lg shadow-emerald-950/40">
-            <Plus className="h-6 w-6" />
+            <Plus
+              className={`h-6 w-6 transition-transform duration-300 ease-[var(--ease-spring)] ${
+                isTransactionModalOpen ? 'rotate-45' : ''
+              }`}
+            />
           </span>
           <span>Catat</span>
         </button>
@@ -705,7 +727,11 @@ export function AppShell({ user, onLogout }: AppShellProps) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="mobile-menu-settings-title"
-          className="fixed inset-0 z-[60] overflow-y-auto bg-slate-950 text-slate-100 md:hidden"
+          className={`fixed inset-0 z-[60] overflow-y-auto bg-slate-950 text-slate-100 md:hidden ${
+            isMobileMenuSettingsClosing
+              ? 'animate-[modalOut_160ms_ease-out_both]'
+              : 'animate-[modalIn_0.22s_var(--ease-spring)_both]'
+          }`}
         >
           <header className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-700 bg-slate-950/95 px-4 pb-3 pt-[calc(env(safe-area-inset-top)+0.75rem)] backdrop-blur">
             <h2 id="mobile-menu-settings-title" className="text-base font-bold">
@@ -735,7 +761,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                       type="button"
                       aria-pressed={isSelected}
                       onClick={() => toggleDraftGridMenu(item.id)}
-                      className="flex min-w-0 flex-col items-center gap-1.5 rounded-xl p-1.5 text-center"
+                      className="btn-spring flex min-w-0 flex-col items-center gap-1.5 rounded-xl p-1.5 text-center"
                     >
                       <span
                         className={`relative flex h-12 w-12 items-center justify-center rounded-2xl border bg-slate-900 transition ${
@@ -777,7 +803,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                       aria-pressed={isSelected}
                       disabled={isAtLimit}
                       onClick={() => toggleDraftBottomMenu(item.id)}
-                      className={`flex min-w-0 flex-col items-center gap-1.5 rounded-xl p-1.5 text-center ${
+                      className={`btn-spring flex min-w-0 flex-col items-center gap-1.5 rounded-xl p-1.5 text-center ${
                         isAtLimit ? 'cursor-not-allowed opacity-40' : ''
                       }`}
                     >

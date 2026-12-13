@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import {
   ArrowDownLeft,
   ArrowLeftRight,
@@ -34,6 +34,7 @@ import {
   shiftMonthYear,
 } from '@/lib/format';
 import { renderCategoryIcon } from '@/lib/categoryIcons';
+import { AnimatedNumber } from './AnimatedNumber';
 import { getUserStorageItem, getUserStorageKey } from '@/lib/userStorage';
 import { FEATURE_NAV_ITEMS, type MobileMenuId } from '@/lib/navigation';
 import {
@@ -74,6 +75,8 @@ interface DashboardViewProps {
   onRefresh: () => Promise<void>;
   isRefreshing: boolean;
 }
+
+type StaggerStyle = CSSProperties & { '--stagger-index': number };
 
 const NEEDS_KEYWORDS = [
   'makan',
@@ -760,7 +763,10 @@ export function DashboardView({
         </div>
       </header>
 
-      <section className="overflow-hidden rounded-2xl border border-slate-800 bg-gradient-to-br from-slate-900 via-slate-800 to-emerald-950 p-5 text-white shadow-lg sm:p-6">
+      <section
+        className="animate-stagger overflow-hidden rounded-2xl border border-slate-800 bg-gradient-to-br from-slate-900 via-slate-800 to-emerald-950 p-5 text-white shadow-lg sm:p-6"
+        style={{ '--stagger-index': 0 } as StaggerStyle}
+      >
         <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-300">
@@ -772,7 +778,14 @@ export function DashboardView({
             </p>
             <div className="mt-1 flex flex-wrap items-center gap-3">
               <p className="whitespace-nowrap text-2xl font-extrabold tabular-nums tracking-tight sm:text-4xl">
-                {maskedMoney(totalWalletBalance)}
+                {hideBalances ? (
+                  maskedMoney(totalWalletBalance)
+                ) : (
+                  <AnimatedNumber
+                    value={totalWalletBalance}
+                    className="text-2xl font-extrabold tracking-tight sm:text-4xl"
+                  />
+                )}
               </p>
               <button
                 type="button"
@@ -794,7 +807,7 @@ export function DashboardView({
               </div>
               <div className="mt-1.5 h-2.5 overflow-hidden rounded-full bg-white/15">
                 <div
-                  className={`h-full rounded-full transition-all ${budgetProgressColor}`}
+                  className={`h-full rounded-full transition-all duration-500 ease-out ${budgetProgressColor}`}
                   style={{ width: `${Math.min(100, budgetUsePercent)}%` }}
                 />
               </div>
@@ -814,7 +827,14 @@ export function DashboardView({
                 <TrendingUp className="h-4 w-4 text-emerald-300" />
               </div>
               <p className="mt-2 whitespace-nowrap text-sm font-extrabold tabular-nums text-emerald-300 sm:text-base">
-                {maskedMoney(monthlyMetrics.income)}
+                {hideBalances ? (
+                  maskedMoney(monthlyMetrics.income)
+                ) : (
+                  <AnimatedNumber
+                    value={monthlyMetrics.income}
+                    className="text-sm font-extrabold text-emerald-300 sm:text-base"
+                  />
+                )}
               </p>
               <p className="mt-1 text-[11px] text-slate-400">{cycleRangeLabel}</p>
             </div>
@@ -826,7 +846,14 @@ export function DashboardView({
                 <TrendingDown className="h-4 w-4 text-rose-300" />
               </div>
               <p className="mt-2 whitespace-nowrap text-sm font-extrabold tabular-nums text-rose-300 sm:text-base">
-                {maskedMoney(monthlyMetrics.expense)}
+                {hideBalances ? (
+                  maskedMoney(monthlyMetrics.expense)
+                ) : (
+                  <AnimatedNumber
+                    value={monthlyMetrics.expense}
+                    className="text-sm font-extrabold text-rose-300 sm:text-base"
+                  />
+                )}
               </p>
               <p className="mt-1 text-[11px] text-slate-400">{cycleRangeLabel}</p>
             </div>
@@ -834,7 +861,10 @@ export function DashboardView({
         </div>
       </section>
 
-      <section className="mt-4 rounded-2xl border border-slate-700/70 bg-slate-800/90 p-4 shadow-lg md:hidden">
+      <section
+        className="animate-stagger mt-4 rounded-2xl border border-slate-700/70 bg-slate-800/90 p-4 shadow-lg md:hidden"
+        style={{ '--stagger-index': 1 } as StaggerStyle}
+      >
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2 className="text-sm font-bold text-slate-50">Menu Utama</h2>
           <button
@@ -854,7 +884,7 @@ export function DashboardView({
                 key={item.id}
                 type="button"
                 onClick={() => onNavigate(item.id)}
-                className="flex min-w-0 flex-col items-center gap-1.5 rounded-xl p-2 text-center transition hover:bg-white/[0.05]"
+                className="btn-spring flex min-w-0 flex-col items-center gap-1.5 rounded-xl p-2 text-center transition hover:bg-white/[0.05]"
               >
                 <span className="flex h-11 w-11 items-center justify-center rounded-2xl border border-slate-600/70 bg-slate-900/70 text-emerald-300">
                   <Icon className="h-5 w-5" />
@@ -868,7 +898,10 @@ export function DashboardView({
         </div>
       </section>
 
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+      <section
+        className="animate-stagger rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6"
+        style={{ '--stagger-index': 2 } as StaggerStyle}
+      >
         <div className="grid gap-5 md:grid-cols-[145px_minmax(0,1fr)] md:gap-6">
           <div className="flex items-center justify-between border-b border-slate-100 pb-4 md:flex-col md:items-start md:justify-center md:border-b-0 md:border-r md:pb-0 md:pr-5">
             <div>
@@ -917,7 +950,7 @@ export function DashboardView({
                   </div>
                   <div className="h-2 overflow-hidden rounded-full bg-slate-100">
                     <div
-                      className={`h-full rounded-full transition-all ${pillar.progressColor}`}
+                      className={`h-full rounded-full transition-all duration-500 ease-out ${pillar.progressColor}`}
                       style={{ width: `${Math.min(100, Math.max(0, pillar.percent))}%` }}
                     />
                   </div>
@@ -929,7 +962,10 @@ export function DashboardView({
       </section>
 
       <section className="grid gap-4 sm:grid-cols-2">
-        <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+        <article
+          className="animate-stagger rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6"
+          style={{ '--stagger-index': 3 } as StaggerStyle}
+        >
           <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500">
             <PieChart className="h-4 w-4 text-amber-500" />
             Realisasi Anggaran
@@ -946,14 +982,17 @@ export function DashboardView({
           </p>
           <div className="mt-4 h-2 overflow-hidden rounded-full bg-slate-100">
             <div
-              className={`h-full rounded-full ${budgetProgressColor}`}
+              className={`h-full rounded-full transition-all duration-500 ease-out ${budgetProgressColor}`}
               style={{ width: `${Math.min(100, budgetUsePercent)}%` }}
             />
           </div>
           <p className="mt-2 text-xs text-slate-500">{cycleRangeLabel}</p>
         </article>
 
-        <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+        <article
+          className="animate-stagger rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6"
+          style={{ '--stagger-index': 4 } as StaggerStyle}
+        >
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500">
               <ShieldCheck className="h-4 w-4 text-emerald-600" />

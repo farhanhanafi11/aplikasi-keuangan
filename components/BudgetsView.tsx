@@ -23,6 +23,7 @@ import {
 } from '@/lib/format';
 import { resolveCategoryIconName } from '@/lib/categoryIcons';
 import { CategoryIconPicker } from './CategoryIconPicker';
+import { AnimatedNumber } from './AnimatedNumber';
 import { ConfirmDialog } from './ConfirmDialog';
 import { CustomDatePicker } from './CustomDatePicker';
 import type {
@@ -1544,7 +1545,7 @@ export function BudgetsView({
               SISA BUDGET BISA DIPAKAI
             </p>
             <p className={`mt-2 text-4xl font-extrabold tracking-tight tabular-nums ${remainingBudget < 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
-              {formatRupiah(remainingBudget)}
+              <AnimatedNumber value={remainingBudget} />
             </p>
             <p className="mt-2 text-sm text-slate-300">
               Terpakai bersih {formatRupiah(totalUsed)} dari {formatRupiah(totalBudget)} · {formatMonthLabel(selectedMonth)}
