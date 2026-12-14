@@ -621,6 +621,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                   userId={user.id}
                   accounts={accounts}
                   transactions={transactions}
+                  cycleStartDay={cycleStartDay}
                   onAddTransactionWithAccount={(accountId, type) => {
                     setTransactionModalRequest({
                       mode: 'add',

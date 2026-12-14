@@ -23,7 +23,12 @@ import {
   formatNumberInput,
   parseNumberInput,
 } from '@/lib/format';
-import { isTransferTransaction } from '@/lib/transactionUtils';
+import {
+  getBudgetCycleRange,
+  getCurrentBudgetCycleMonth,
+  isTransferTransaction,
+  type BudgetCycleStartDay,
+} from '@/lib/transactionUtils';
 import { useExitAnimation } from '@/lib/useExitAnimation';
 import type { Account, AccountType, Transaction, TransactionType } from '@/types/finance';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -32,6 +37,7 @@ interface WalletsViewProps {
   userId: string;
   accounts: Account[];
   transactions: Transaction[];
+  cycleStartDay: BudgetCycleStartDay;
   onAddTransactionWithAccount?: (accountId: string, type: TransactionType) => void;
   onRefresh: () => Promise<void>;
   onToast: (type: 'success' | 'error', text: string) => void;
@@ -49,6 +55,7 @@ export function WalletsView({
   userId,
   accounts,
   transactions,
+  cycleStartDay,
   onAddTransactionWithAccount,
   onRefresh,
   onToast,
@@ -98,10 +105,10 @@ export function WalletsView({
   const walletSummary = useMemo(() => {
     let saldoTunai = 0;
     let saldoDigital = 0;
-    let totalPemasukanBulanIni = 0;
-    let totalPengeluaranBulanIni = 0;
-    const now = new Date();
-    const activeMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    let totalIncomeCycle = 0;
+    let totalExpenseCycle = 0;
+    const activeCycleMonth = getCurrentBudgetCycleMonth(cycleStartDay, new Date());
+    const activeCycleRange = getBudgetCycleRange(activeCycleMonth, cycleStartDay);
 
     for (const account of accounts) {
       const balance = Number(account.balance ?? 0);
@@ -112,12 +119,18 @@ export function WalletsView({
     }
 
     for (const transaction of transactions) {
-      if (transaction.date.slice(0, 7) !== activeMonth) continue;
+      const transactionDate = transaction.date.slice(0, 10);
+      if (
+        transactionDate < activeCycleRange.startDate ||
+        transactionDate > activeCycleRange.endDate
+      ) {
+        continue;
+      }
       if (isTransferTransaction(transaction)) continue;
       if (transaction.type === 'income') {
-        totalPemasukanBulanIni += Number(transaction.amount || 0);
+        totalIncomeCycle += Number(transaction.amount || 0);
       } else if (transaction.type === 'expense') {
-        totalPengeluaranBulanIni += Number(transaction.amount || 0);
+        totalExpenseCycle += Number(transaction.amount || 0);
       }
     }
 
@@ -129,9 +142,9 @@ export function WalletsView({
         compositionTotal > 0 ? (saldoTunai / compositionTotal) * 100 : 0,
       saldoDigitalPercent:
         compositionTotal > 0 ? (saldoDigital / compositionTotal) * 100 : 0,
-      arusKasBulanIni: totalPemasukanBulanIni - totalPengeluaranBulanIni,
+      netCashFlow: totalIncomeCycle - totalExpenseCycle,
     };
-  }, [accounts, transactions]);
+  }, [accounts, cycleStartDay, transactions]);
 
   const accountRecentTransactions = (accountId: string) => {
     return transactions
@@ -346,15 +359,15 @@ export function WalletsView({
           </div>
           <div className="mt-2.5 flex items-center justify-between gap-3 border-t border-white/[0.06] pt-2.5">
             <span className="text-xs font-medium text-slate-400">
-              Arus Kas Bersih Bulan Ini
+              Arus Kas Bersih Siklus Ini
             </span>
             <span
               className={`shrink-0 text-sm font-semibold tabular-nums ${
-                walletSummary.arusKasBulanIni >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                walletSummary.netCashFlow >= 0 ? 'text-emerald-400' : 'text-rose-400'
               }`}
             >
-              {walletSummary.arusKasBulanIni >= 0 ? '+' : '-'}
-              {formatRupiah(Math.abs(walletSummary.arusKasBulanIni))}
+              {walletSummary.netCashFlow >= 0 ? '+' : '-'}
+              {formatRupiah(Math.abs(walletSummary.netCashFlow))}
             </span>
           </div>
         </div>
