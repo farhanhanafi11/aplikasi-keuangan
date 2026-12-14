@@ -189,6 +189,7 @@ export default function TransactionsSection({
   const [formSavingsGoalId, setFormSavingsGoalId] = useState<string>('');
   const [formNotes, setFormNotes] = useState<string>('');
   const [formAdminFee, setFormAdminFee] = useState<string>('');
+  const [adminFee, setAdminFee] = useState<string>('');
   const [formError, setFormError] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
@@ -298,6 +299,7 @@ export default function TransactionsSection({
     setFormSavingsGoalId(savingsGoals[0]?.id || '');
     setFormNotes(type === 'transfer' ? 'Pindah Pos' : '');
     setFormAdminFee('');
+    setAdminFee('');
     setFormError('');
     setIsModalOpen(true);
     onModalOpenChange?.(true);
@@ -319,6 +321,7 @@ export default function TransactionsSection({
     setFormSavingsGoalId('');
     setFormNotes(tx.note || '');
     setFormAdminFee('');
+    setAdminFee('');
     setFormError('');
     setIsModalOpen(true);
     onModalOpenChange?.(true);
@@ -370,7 +373,18 @@ export default function TransactionsSection({
 
     let finalAmount = rawAmount;
     let finalNotes = formNotes.trim();
-    const adminFeeVal = Number(formAdminFee.replace(/\D/g, '')) || 0;
+    const expenseAdminFeeVal = Number(formAdminFee.replace(/\D/g, '')) || 0;
+    const transferAdminFeeVal = Number(adminFee.replace(/\D/g, '')) || 0;
+    const adminFeeExpenseCategory =
+      localCategories.find(
+        (category) =>
+          category.type === 'expense' &&
+          category.name.toLocaleLowerCase('id-ID').includes('tagihan')
+      ) ??
+      localCategories.find(
+        (category) => category.type === 'expense' && category.pillar === 'needs'
+      ) ??
+      localCategories.find((category) => category.type === 'expense');
 
     let txType: 'expense' | 'income' | 'transfer' = 'expense';
     let toAccId: string | null = null;
@@ -383,11 +397,11 @@ export default function TransactionsSection({
         return;
       }
       catId = formCategoryId;
-      if (adminFeeVal > 0) {
-        finalAmount += adminFeeVal;
+      if (expenseAdminFeeVal > 0) {
+        finalAmount += expenseAdminFeeVal;
         finalNotes = finalNotes
-          ? `${finalNotes} (Termasuk biaya admin ${formatRupiah(adminFeeVal)})`
-          : `Biaya admin ${formatRupiah(adminFeeVal)}`;
+          ? `${finalNotes} (Termasuk biaya admin ${formatRupiah(expenseAdminFeeVal)})`
+          : `Biaya admin ${formatRupiah(expenseAdminFeeVal)}`;
       }
     } else if (activeTab === 'income') {
       txType = 'income';
@@ -420,6 +434,10 @@ export default function TransactionsSection({
       }
       toAccId = formToAccountId;
       finalNotes = finalNotes || 'Pindah Pos';
+      if (transferAdminFeeVal > 0 && !adminFeeExpenseCategory) {
+        setFormError('Tambahkan kategori pengeluaran untuk mencatat biaya admin transfer.');
+        return;
+      }
     }
 
     setIsSubmitting(true);
@@ -441,6 +459,25 @@ export default function TransactionsSection({
         payload.user_id = userId;
       }
 
+      const sourceAccount = accounts.find((account) => account.id === formAccountId);
+      const destinationAccount = accounts.find((account) => account.id === toAccId);
+      const adminFeePayload =
+        activeTab === 'transfer' &&
+        !editingTransaction &&
+        transferAdminFeeVal > 0 &&
+        adminFeeExpenseCategory
+          ? {
+              ...payload,
+              category_id: adminFeeExpenseCategory.id,
+              type: 'expense',
+              amount: transferAdminFeeVal,
+              note: `Biaya Admin Transfer (${sourceAccount?.name ?? 'Dompet'} → ${
+                destinationAccount?.name ?? 'Dompet'
+              })`,
+              to_account_id: null,
+            }
+          : null;
+
       if (editingTransaction) {
         const { error } = await supabase
           .from('transactions')
@@ -450,7 +487,7 @@ export default function TransactionsSection({
       } else {
         const { error } = await supabase
           .from('transactions')
-          .insert([payload]);
+          .insert(adminFeePayload ? [payload, adminFeePayload] : [payload]);
         if (error) throw error;
 
         if (activeTab === 'savings' && formSavingsGoalId) {
@@ -465,6 +502,7 @@ export default function TransactionsSection({
       }
 
       await Promise.all([fetchTransactions(), onRefreshData()]);
+      setAdminFee('');
       closeTransactionModal();
     } catch (err: any) {
       setFormError(err.message || 'Terjadi kesalahan saat menyimpan transaksi.');
@@ -864,6 +902,7 @@ export default function TransactionsSection({
 
   const rawNumericAmount = Number(formAmount.replace(/\D/g, '')) || 0;
   const rawNumericAdmin = Number(formAdminFee.replace(/\D/g, '')) || 0;
+  const rawNumericTransferAdmin = Number(adminFee.replace(/\D/g, '')) || 0;
   const isCategoryRequired = activeTab === 'expense' || activeTab === 'income';
   const isSubmitDisabled = isSubmitting || (isCategoryRequired && !formCategoryId);
 
@@ -1396,6 +1435,44 @@ export default function TransactionsSection({
                     ))}
                 </div>
               </div>
+
+              {activeTab === 'transfer' && !editingTransaction && (
+                <div className="space-y-2 rounded-2xl border border-blue-200 bg-blue-50/60 p-3">
+                  <label className="block text-xs font-semibold text-blue-700">
+                    Biaya Admin (Opsional)
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-sm font-semibold text-slate-400">Rp</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={adminFee}
+                      onChange={(e) => setAdminFee(formatThousands(e.target.value))}
+                      placeholder="0"
+                      className="w-full bg-transparent text-sm font-semibold text-slate-700 focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[0, 1000, 2500, 6500].map((fee) => (
+                      <button
+                        key={fee}
+                        type="button"
+                        onClick={() => setAdminFee(fee ? fee.toLocaleString('id-ID') : '')}
+                        className="rounded-full border border-blue-200 bg-white px-2.5 py-1 text-xs font-semibold text-blue-700 transition-colors hover:border-blue-400"
+                      >
+                        {formatRupiah(fee)}
+                      </button>
+                    ))}
+                  </div>
+                  {rawNumericTransferAdmin > 0 && (
+                    <p className="text-xs font-semibold text-blue-700">
+                      Total dipotong dari{' '}
+                      {accounts.find((account) => account.id === formAccountId)?.name ??
+                        'Dompet'}: {formatRupiah(rawNumericAmount + rawNumericTransferAdmin)}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* Date & Account 2-Column Grid */}
               <div className="grid grid-cols-1 gap-3">

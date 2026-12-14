@@ -209,8 +209,9 @@ export function WalletsView({
       closeWalletModal();
       await onRefresh();
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Gagal menyimpan dompet.';
-      onToast('error', msg);
+      const errorMessage =
+        err instanceof Error ? err.message : 'Terjadi kesalahan yang tidak diketahui.';
+      onToast('error', `Gagal menyimpan dompet: ${errorMessage}`);
     } finally {
       setSaving(false);
     }
