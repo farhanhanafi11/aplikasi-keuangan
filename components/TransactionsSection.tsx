@@ -259,10 +259,10 @@ export default function TransactionsSection({
         .order('date', { ascending: false });
 
       if (startDate) {
-        query = query.gte('date', `${startDate}T00:00:00`);
+        query = query.gte('date', startDate);
       }
       if (endDate) {
-        query = query.lte('date', `${endDate}T23:59:59`);
+        query = query.lte('date', endDate);
       }
 
       const { data, error } = await query;
@@ -375,6 +375,10 @@ export default function TransactionsSection({
     let finalNotes = formNotes.trim();
     const expenseAdminFeeVal = Number(formAdminFee.replace(/\D/g, '')) || 0;
     const transferAdminFeeVal = Number(adminFee.replace(/\D/g, '')) || 0;
+    if (!Number.isSafeInteger(transferAdminFeeVal)) {
+      setFormError('Biaya admin transfer harus berupa nominal yang valid.');
+      return;
+    }
     const adminFeeExpenseCategory =
       localCategories.find(
         (category) =>
@@ -442,22 +446,21 @@ export default function TransactionsSection({
 
     setIsSubmitting(true);
     try {
-      const { data: authData } = await supabase.auth.getUser();
-      const userId = authData?.user?.id;
+      const { data: authData, error: authError } = await supabase.auth.getUser();
+      if (authError) throw authError;
+      const userId = authData.user?.id;
+      if (!userId) throw new Error('Sesi pengguna tidak ditemukan. Silakan masuk kembali.');
 
-      const payload: Record<string, any> = {
+      const payload = {
+        user_id: userId,
         account_id: formAccountId,
         category_id: catId,
         type: txType,
         amount: finalAmount,
-        date: `${formDate}T12:00:00.000Z`,
+        date: formDate,
         note: finalNotes || null,
         to_account_id: toAccId,
       };
-
-      if (userId) {
-        payload.user_id = userId;
-      }
 
       const sourceAccount = accounts.find((account) => account.id === formAccountId);
       const destinationAccount = accounts.find((account) => account.id === toAccId);
@@ -504,8 +507,15 @@ export default function TransactionsSection({
       await Promise.all([fetchTransactions(), onRefreshData()]);
       setAdminFee('');
       closeTransactionModal();
-    } catch (err: any) {
-      setFormError(err.message || 'Terjadi kesalahan saat menyimpan transaksi.');
+    } catch (err: unknown) {
+      const message =
+        typeof err === 'object' &&
+        err !== null &&
+        'message' in err &&
+        typeof err.message === 'string'
+          ? err.message
+          : 'Terjadi kesalahan saat menyimpan transaksi.';
+      setFormError(message);
     } finally {
       setIsSubmitting(false);
     }
@@ -868,7 +878,7 @@ export default function TransactionsSection({
         category_id: row.category_id,
         type: row.type,
         amount: getAmountValue(row.amount),
-        date: `${row.date}T12:00:00.000Z`,
+        date: row.date,
         note: row.note.trim() || (row.type === 'income' ? 'Pemasukan' : 'Pengeluaran'),
         to_account_id: null,
       }));

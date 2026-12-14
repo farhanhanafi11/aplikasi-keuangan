@@ -5,9 +5,10 @@ create table if not exists public.household_assets (
   sub_category text not null,
   name text not null,
   current_value numeric(18, 2) not null default 0 check (current_value >= 0),
-  acquisition_value numeric(18, 2) not null default 0 check (acquisition_value >= 0),
+  acquisition_value numeric(18, 2) default 0 check (acquisition_value >= 0),
   notes text,
-  created_at timestamptz not null default now()
+  created_at timestamptz default now(),
+  updated_at timestamptz
 );
 
 create index if not exists household_assets_user_class_idx

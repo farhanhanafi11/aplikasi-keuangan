@@ -37,6 +37,14 @@ interface WalletsViewProps {
   onToast: (type: 'success' | 'error', text: string) => void;
 }
 
+function getErrorMessage(error: unknown, fallback: string): string {
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    const message = error.message;
+    if (typeof message === 'string') return message;
+  }
+  return fallback;
+}
+
 export function WalletsView({
   userId,
   accounts,
@@ -198,6 +206,7 @@ export function WalletsView({
           user_id: userId,
           name: accName.trim(),
           type: accType,
+          balance: initBal,
           initial_balance: initBal,
           include_in_budget: includeInBudget,
         });
@@ -209,9 +218,10 @@ export function WalletsView({
       closeWalletModal();
       await onRefresh();
     } catch (err: unknown) {
-      const errorMessage =
-        err instanceof Error ? err.message : 'Terjadi kesalahan yang tidak diketahui.';
-      onToast('error', `Gagal menyimpan dompet: ${errorMessage}`);
+      onToast(
+        'error',
+        `Gagal menyimpan dompet: ${getErrorMessage(err, 'Terjadi kesalahan yang tidak diketahui.')}`
+      );
     } finally {
       setSaving(false);
     }
@@ -229,10 +239,10 @@ export function WalletsView({
       if (error) throw error;
       onToast('success', `Dompet "${acc.name}" berhasil dihapus.`);
       await onRefresh();
-    } catch {
+    } catch (error: unknown) {
       onToast(
         'error',
-        'Dompet gagal dihapus. Hapus atau pindahkan riwayat transaksi yang memakai dompet ini terlebih dahulu.'
+        `Gagal menghapus dompet: ${getErrorMessage(error, 'Pastikan tidak ada transaksi yang masih memakai dompet ini.')}`
       );
     } finally {
       setDeletingId(null);

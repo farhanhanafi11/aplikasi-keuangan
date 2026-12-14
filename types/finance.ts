@@ -19,9 +19,9 @@ export interface Account {
   name: string;
   type: AccountType;
   include_in_budget: boolean;
-  initial_balance: number;
+  initial_balance: number | null;
   balance: number;
-  created_at: string;
+  created_at: string | null;
 }
 
 export interface Category {
@@ -31,7 +31,7 @@ export interface Category {
   type: CategoryType;
   icon: string | null;
   pillar?: BudgetPillar | null;
-  created_at: string;
+  created_at: string | null;
 }
 
 export interface Transaction {
@@ -44,16 +44,18 @@ export interface Transaction {
   amount: number;
   date: string;
   note: string | null;
-  created_at: string;
+  created_at: string | null;
 }
 
 export interface Budget {
   id: string;
-  user_id: string;
+  user_id: string | null;
   category_id: string;
-  month: string;
-  amount: number;
-  created_at: string;
+  month_year: string | null;
+  limit_amount: number | null;
+  month: string | null;
+  amount: number | null;
+  created_at: string | null;
 }
 
 export interface SavingsGoal {
@@ -62,24 +64,22 @@ export interface SavingsGoal {
   name: string;
   target_amount: number;
   current_amount: number;
-  deadline: string;
-  created_at: string;
+  deadline: string | null;
+  created_at: string | null;
 }
 
 export interface Debt {
   id: string;
   user_id: string;
   type: 'receivable' | 'payable';
-  counterparty_name: string;
+  person_name: string;
   total_amount: number | string;
   paid_amount: number | string;
   account_id: string | null;
   due_date: string | null;
-  note: string | null;
-  adjust_balance: boolean;
+  description: string | null;
   status: 'active' | 'settled';
   created_at: string;
-  updated_at: string;
 }
 
 export interface RecurringBill {
@@ -93,7 +93,6 @@ export interface RecurringBill {
   is_active: boolean;
   last_paid_cycle: string | null;
   created_at: string;
-  updated_at: string;
 }
 
 export interface HouseholdAsset {
@@ -105,8 +104,8 @@ export interface HouseholdAsset {
   current_value: number | string;
   acquisition_value: number | string | null;
   notes: string | null;
-  created_at: string;
-  updated_at?: string;
+  created_at: string | null;
+  updated_at: string | null;
 }
 
 export interface ToastMessage {

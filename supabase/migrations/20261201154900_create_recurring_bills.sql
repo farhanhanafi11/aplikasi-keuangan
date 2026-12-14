@@ -3,15 +3,14 @@ create table if not exists public.recurring_bills (
   user_id uuid not null references auth.users (id) on delete cascade,
   name text not null check (length(btrim(name)) > 0),
   amount numeric(18, 2) not null check (amount > 0),
-  due_day smallint not null check (due_day between 1 and 31),
+  due_day integer not null check (due_day between 1 and 31),
   category_id uuid references public.categories (id) on delete set null,
   account_id uuid references public.accounts (id) on delete set null,
   is_active boolean not null default true,
   last_paid_cycle text check (
     last_paid_cycle is null or last_paid_cycle ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'
   ),
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
+  created_at timestamptz not null default now()
 );
 
 create index if not exists recurring_bills_user_active_idx
@@ -99,13 +98,12 @@ begin
     v_bill.amount,
     v_bill.category_id,
     v_bill.account_id,
-    p_paid_at,
+    p_paid_at::date,
     '[Tagihan Rutin] ' || v_bill.name
   );
 
   update public.recurring_bills
-  set last_paid_cycle = p_cycle_key,
-      updated_at = now()
+  set last_paid_cycle = p_cycle_key
   where id = v_bill.id and user_id = v_user_id;
 end;
 $$;

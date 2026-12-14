@@ -210,7 +210,7 @@ export function DebtsView({ accounts, debts, onRefresh, onToast }: DebtsViewProp
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="truncate text-base font-bold text-slate-50">
-                  {debt.counterparty_name}
+                  {debt.person_name}
                 </h3>
                 <span
                   className={`rounded-full border px-2.5 py-1 text-[10px] font-semibold ${
@@ -235,7 +235,7 @@ export function DebtsView({ accounts, debts, onRefresh, onToast }: DebtsViewProp
           </div>
           <button
             type="button"
-            aria-label={`Hapus catatan ${debt.counterparty_name}`}
+            aria-label={`Hapus catatan ${debt.person_name}`}
             onClick={() => setDebtToDelete(debt)}
             className="rounded-lg p-2 text-slate-500 transition hover:bg-rose-500/10 hover:text-rose-300"
           >
@@ -243,7 +243,7 @@ export function DebtsView({ accounts, debts, onRefresh, onToast }: DebtsViewProp
           </button>
         </div>
 
-        {debt.note && <p className="mt-3 text-sm text-slate-300">{debt.note}</p>}
+        {debt.description && <p className="mt-3 text-sm text-slate-300">{debt.description}</p>}
 
         <div className="mt-4 flex flex-wrap items-end justify-between gap-3">
           <div>
@@ -530,7 +530,7 @@ export function DebtsView({ accounts, debts, onRefresh, onToast }: DebtsViewProp
                   Catat Bayar / Cicil
                 </h2>
                 <p className="mt-1 text-xs text-slate-400">
-                  {paymentDebt.counterparty_name} · Sisa {formatRupiah(getRemainingAmount(paymentDebt))}
+                  {paymentDebt.person_name} · Sisa {formatRupiah(getRemainingAmount(paymentDebt))}
                 </p>
               </div>
               <button

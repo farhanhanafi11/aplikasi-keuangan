@@ -44,6 +44,17 @@ function getGoalEstimate(goal: SavingsGoal) {
     };
   }
 
+  if (!goal.deadline) {
+    return {
+      remaining,
+      percent,
+      isCompleted: false,
+      isOverdue: false,
+      monthsLeft: null,
+      monthlyNeeded: 0,
+    };
+  }
+
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const [y, m, d] = goal.deadline.split('-').map(Number);
@@ -121,7 +132,7 @@ export function SavingsGoalsView({
     setGoalName(goal.name);
     setTargetAmount(Number(goal.target_amount));
     setCurrentAmount(Number(goal.current_amount));
-    setDeadline(goal.deadline);
+    setDeadline(goal.deadline ?? '');
     setGoalModalOpen(true);
   };
 
@@ -345,7 +356,7 @@ export function SavingsGoalsView({
                         <h3 className="font-bold text-lg text-slate-800 truncate">{goal.name}</h3>
                         <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
                           <Calendar className="w-3.5 h-3.5" />
-                          Target: {formatDateIndo(goal.deadline)}
+                          Target: {goal.deadline ? formatDateIndo(goal.deadline) : 'Belum ditentukan'}
                         </p>
                       </div>
                     </div>
@@ -395,14 +406,18 @@ export function SavingsGoalsView({
                         <strong>{formatRupiah(est.remaining)}</strong>
                       </p>
                     ) : (
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                        <span className="text-xs text-slate-600">
-                          Estimasi setoran ({est.monthsLeft} bulan lagi):
-                        </span>
-                        <span className="text-sm font-bold text-slate-800">
-                          {formatRupiah(est.monthlyNeeded)} / bulan
-                        </span>
-                      </div>
+                      est.monthsLeft === null ? (
+                        <p className="text-xs text-slate-600">Tenggat waktu belum ditentukan.</p>
+                      ) : (
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                          <span className="text-xs text-slate-600">
+                            Estimasi setoran ({est.monthsLeft} bulan lagi):
+                          </span>
+                          <span className="text-sm font-bold text-slate-800">
+                            {formatRupiah(est.monthlyNeeded)} / bulan
+                          </span>
+                        </div>
+                      )
                     )}
                   </div>
                 </div>

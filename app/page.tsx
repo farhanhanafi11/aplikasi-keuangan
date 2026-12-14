@@ -55,8 +55,22 @@ export default function Home() {
 
       if (existingAccounts.length === 0) {
         const { error } = await supabase.from('accounts').insert([
-          { user_id: userId, name: 'Dompet Tunai', type: 'cash', initial_balance: 0 },
-          { user_id: userId, name: 'Rekening Bank', type: 'bank', initial_balance: 0 },
+          {
+            user_id: userId,
+            name: 'Dompet Tunai',
+            type: 'cash',
+            balance: 0,
+            initial_balance: 0,
+            include_in_budget: true,
+          },
+          {
+            user_id: userId,
+            name: 'Rekening Bank',
+            type: 'bank',
+            balance: 0,
+            initial_balance: 0,
+            include_in_budget: true,
+          },
         ]);
         if (error) throw error;
       }

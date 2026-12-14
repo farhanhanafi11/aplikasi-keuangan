@@ -608,7 +608,7 @@ export function DashboardView({
       [...transactions]
         .sort((first, second) => {
           const dateOrder = second.date.localeCompare(first.date);
-          return dateOrder || second.created_at.localeCompare(first.created_at);
+          return dateOrder || (second.created_at ?? '').localeCompare(first.created_at ?? '');
         })
         .slice(0, 5),
     [transactions]
@@ -662,7 +662,7 @@ export function DashboardView({
             .filter((transaction) => transaction.date.startsWith(selectedDate))
             .sort((first, second) => {
               const dateOrder = second.date.localeCompare(first.date);
-              return dateOrder || second.created_at.localeCompare(first.created_at);
+              return dateOrder || (second.created_at ?? '').localeCompare(first.created_at ?? '');
             })
         : [],
     [selectedDate, transactions]

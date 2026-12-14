@@ -126,7 +126,9 @@ export function AccountsCategoriesView({
           user_id: userId,
           name: accName.trim(),
           type: accType,
+          balance: accBalance,
           initial_balance: accBalance,
+          include_in_budget: true,
         });
 
         if (error) throw error;
