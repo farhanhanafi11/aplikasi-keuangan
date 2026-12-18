@@ -2,6 +2,9 @@ export type AccountType = 'cash' | 'bank' | 'ewallet' | 'investment';
 export type CategoryType = 'income' | 'expense';
 export type TransactionType = 'income' | 'expense' | 'transfer';
 export type BudgetPillar = 'needs' | 'wants' | 'savings';
+export type BudgetStrategyId = 'balanced' | 'goals' | 'acceleration' | 'custom';
+export type BudgetPillarRatios = Record<BudgetPillar, number>;
+export type BudgetRolloverChoice = 'rollover' | 'saved' | 'ignored';
 export type HouseholdAssetClass = 'liquid' | 'investment' | 'fixed' | 'liability';
 export type NavTab =
   | 'dashboard'
@@ -93,6 +96,14 @@ export interface RecurringBill {
   is_active: boolean;
   last_paid_cycle: string | null;
   created_at: string;
+}
+
+export interface RecurringBillPayment {
+  bill_id: string;
+  user_id: string;
+  cycle_key: string;
+  transaction_id: string | null;
+  paid_at: string;
 }
 
 export interface HouseholdAsset {

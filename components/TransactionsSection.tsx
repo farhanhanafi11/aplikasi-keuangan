@@ -2,15 +2,22 @@
 
 import React, { useCallback, useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
+import { exportTransactionsToCsv, formatRupiah, getErrorMessage } from '@/lib/format';
 import {
-  Plus, Search, RotateCcw, ChevronDown, ChevronUp, Edit2, Trash2,
-  ArrowRight, ArrowDownLeft, ArrowUpRight, Wallet,
+  addSavingsGoalReference,
+  getSavingsGoalDisplayNote,
+  getSavingsGoalIdFromNote,
+  isSavingsGoalTransaction,
+  isTransferTransaction,
+} from '@/lib/transactionUtils';
+import {
+  Plus, Search, RotateCcw, ChevronDown, ChevronUp, Download, Edit2, Trash2,
+  ArrowDownLeft, ArrowUpRight,
   PiggyBank, TrendingDown, TrendingUp, ArrowLeftRight, X, AlertCircle, Check,
   ListPlus, Copy
 } from 'lucide-react';
 import type { BudgetPillar, TransactionType } from '@/types/finance';
 import { renderCategoryIcon, CATEGORY_ICON_OPTIONS } from '@/lib/categoryIcons';
-import { isTransferTransaction } from '@/lib/transactionUtils';
 import { useExitAnimation } from '@/lib/useExitAnimation';
 import { CustomDatePicker, normalizeDateString } from './CustomDatePicker';
 
@@ -61,9 +68,12 @@ interface BatchTransactionRow {
 }
 
 interface TransactionsSectionProps {
+  userId: string;
   accounts: Account[];
   categories: Category[];
   savingsGoals: SavingsGoal[];
+  transactions: Transaction[];
+  addToast: (type: 'success' | 'error', text: string) => void;
   onRefreshData: () => Promise<void>;
   pageVisible: boolean;
   externalTransactionRequest?:
@@ -78,15 +88,6 @@ interface TransactionsSectionProps {
   onConsumeExternalTransactionRequest?: () => void;
   onModalOpenChange?: (isOpen: boolean) => void;
 }
-
-const formatRupiah = (num: number): string => {
-  return new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(num);
-};
 
 const PILLAR_LABELS: Record<BudgetPillar, string> = {
   needs: 'Kebutuhan',
@@ -136,10 +137,52 @@ const isValidDateValue = (value: string): boolean => {
   );
 };
 
+function getSavingsGoalIdForTransaction(
+  transaction: Transaction,
+  savingsGoals: SavingsGoal[]
+): string | null {
+  const referencedGoalId = getSavingsGoalIdFromNote(transaction.note);
+  if (referencedGoalId) return referencedGoalId;
+
+  const note = transaction.note?.trim() ?? '';
+  const namedGoal = /^(?:setoran\s+)?tabungan:\s*(.+?)(?:\s+-\s+|$)/i.exec(note)?.[1]?.trim();
+  if (namedGoal) {
+    return (
+      savingsGoals.find(
+        (goal) => goal.name.toLocaleLowerCase('id-ID') === namedGoal.toLocaleLowerCase('id-ID')
+      )?.id ?? null
+    );
+  }
+
+  if (transaction.type === 'transfer') {
+    const normalizedNote = note.toLocaleLowerCase('id-ID');
+    return (
+      savingsGoals.find((goal) =>
+        normalizedNote.includes(goal.name.toLocaleLowerCase('id-ID'))
+      )?.id ?? null
+    );
+  }
+  return null;
+}
+
+function isSavingsGoalDeposit(
+  transaction: Transaction,
+  savingsGoals: SavingsGoal[]
+): boolean {
+  return (
+    isSavingsGoalTransaction(transaction) ||
+    (transaction.type === 'transfer' &&
+      getSavingsGoalIdForTransaction(transaction, savingsGoals) !== null)
+  );
+}
+
 export default function TransactionsSection({
+  userId,
   accounts,
   categories,
   savingsGoals,
+  transactions,
+  addToast,
   onRefreshData,
   pageVisible,
   externalTransactionRequest,
@@ -156,13 +199,13 @@ export default function TransactionsSection({
     };
   });
 
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-
   // Filter states
   const [startDate, setStartDate] = useState<string>(defaultFilterRange.startDate);
   const [endDate, setEndDate] = useState<string>(defaultFilterRange.endDate);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [typeFilter, setTypeFilter] = useState<Transaction['type'] | 'all'>('all');
+  const [accountFilter, setAccountFilter] = useState('all');
+  const [categoryFilter, setCategoryFilter] = useState('all');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [selectedTxId, setSelectedTxId] = useState<string | null>(null);
 
@@ -183,7 +226,7 @@ export default function TransactionsSection({
   const [formDate, setFormDate] = useState<string>(() =>
     normalizeDateString(new Date(), 'date')
   );
-  const [formAccountId, setFormAccountId] = useState<string>('');
+  const [formAccountId, setFormAccountId] = useState<string>(() => accounts[0]?.id ?? '');
   const [formToAccountId, setFormToAccountId] = useState<string>('');
   const [formCategoryId, setFormCategoryId] = useState<string>('');
   const [formSavingsGoalId, setFormSavingsGoalId] = useState<string>('');
@@ -200,16 +243,11 @@ export default function TransactionsSection({
   const [newCategoryPillar, setNewCategoryPillar] = useState<BudgetPillar>('needs');
   const [localCategories, setLocalCategories] = useState<Category[]>(categories);
 
-  // Confirm and Toast states
+  // Confirm state
   const [confirmState, setConfirmState] = useState<{
     title: string;
     message: string;
     onConfirm: () => Promise<void> | void;
-  } | null>(null);
-
-  const [toast, setToast] = useState<{
-    type: 'success' | 'error';
-    message: string;
   } | null>(null);
 
   const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
@@ -232,52 +270,11 @@ export default function TransactionsSection({
   const [batchError, setBatchError] = useState('');
   const [isSavingBatch, setIsSavingBatch] = useState(false);
 
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => {
-      setToast(null);
-    }, 3000);
-    return () => clearTimeout(timer);
-  }, [toast]);
-
-  useEffect(() => {
+  const [previousCategories, setPreviousCategories] = useState(categories);
+  if (categories !== previousCategories) {
+    setPreviousCategories(categories);
     setLocalCategories(categories);
-  }, [categories]);
-
-  useEffect(() => {
-    if (accounts.length > 0 && !formAccountId) {
-      setFormAccountId(accounts[0].id);
-    }
-  }, [accounts, formAccountId]);
-
-  const fetchTransactions = async () => {
-    setLoading(true);
-    try {
-      let query = supabase
-        .from('transactions')
-        .select('*')
-        .order('date', { ascending: false });
-
-      if (startDate) {
-        query = query.gte('date', startDate);
-      }
-      if (endDate) {
-        query = query.lte('date', endDate);
-      }
-
-      const { data, error } = await query;
-      if (error) throw error;
-      setTransactions((data as Transaction[]) || []);
-    } catch (err) {
-      console.error('Gagal memuat transaksi:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchTransactions();
-  }, [startDate, endDate]);
+  }
 
   const openNewModal = useCallback((
     defaultAccountId?: string,
@@ -308,7 +305,9 @@ export default function TransactionsSection({
   const openEditModal = useCallback((tx: Transaction) => {
     cancelTransactionModalClose();
     setEditingTransaction(tx);
-    if (isTransferTransaction(tx)) setActiveTab('transfer');
+    const linkedSavingsGoalId = getSavingsGoalIdForTransaction(tx, savingsGoals);
+    if (isSavingsGoalDeposit(tx, savingsGoals)) setActiveTab('savings');
+    else if (isTransferTransaction(tx)) setActiveTab('transfer');
     else if (tx.type === 'expense') setActiveTab('expense');
     else if (tx.type === 'income') setActiveTab('income');
     else setActiveTab('transfer');
@@ -318,14 +317,14 @@ export default function TransactionsSection({
     setFormAccountId(tx.account_id);
     setFormToAccountId(tx.to_account_id || '');
     setFormCategoryId(tx.category_id || '');
-    setFormSavingsGoalId('');
-    setFormNotes(tx.note || '');
+    setFormSavingsGoalId(linkedSavingsGoalId ?? '');
+    setFormNotes(getSavingsGoalDisplayNote(tx.note));
     setFormAdminFee('');
     setAdminFee('');
     setFormError('');
     setIsModalOpen(true);
     onModalOpenChange?.(true);
-  }, [cancelTransactionModalClose, onModalOpenChange]);
+  }, [cancelTransactionModalClose, onModalOpenChange, savingsGoals]);
 
   useEffect(() => {
     if (!externalTransactionRequest) return;
@@ -349,6 +348,36 @@ export default function TransactionsSection({
   const handleQuickAddAmount = (addition: number) => {
     const current = Number(formAmount.replace(/\D/g, '')) || 0;
     setFormAmount((current + addition).toLocaleString('id-ID'));
+  };
+
+  const adjustSavingsGoalAmount = async (
+    goalId: string,
+    amountDelta: number
+  ): Promise<number | null> => {
+    if (amountDelta === 0) return 0;
+
+    const { data: goal, error: readError } = await supabase
+      .from('savings_goals')
+      .select('current_amount')
+      .eq('id', goalId)
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (readError) throw readError;
+    if (!goal) return null;
+
+    const currentAmount = Number(goal.current_amount ?? 0);
+    const nextAmount = Math.max(0, currentAmount + amountDelta);
+    const appliedDelta = nextAmount - currentAmount;
+    const { data: updatedGoal, error: updateError } = await supabase
+      .from('savings_goals')
+      .update({ current_amount: nextAmount })
+      .eq('id', goalId)
+      .eq('user_id', userId)
+      .select('id')
+      .maybeSingle();
+    if (updateError) throw updateError;
+    if (!updatedGoal) return null;
+    return appliedDelta;
   };
 
   const handleSaveTransaction = async (e: React.FormEvent) => {
@@ -415,17 +444,20 @@ export default function TransactionsSection({
       }
       catId = formCategoryId;
     } else if (activeTab === 'savings') {
-      txType = 'transfer';
+      txType = 'expense';
       if (!formSavingsGoalId) {
         setFormError('Pilih target tabungan terlebih dahulu.');
         return;
       }
       const targetGoal = savingsGoals.find((g) => g.id === formSavingsGoalId);
-      if (targetGoal && !finalNotes.includes(targetGoal.name)) {
-        finalNotes = finalNotes
-          ? `Tabungan: ${targetGoal.name} - ${finalNotes}`
-          : `Setoran Tabungan: ${targetGoal.name}`;
+      if (!targetGoal) {
+        setFormError('Target tabungan yang dipilih tidak ditemukan.');
+        return;
       }
+      finalNotes = addSavingsGoalReference(
+        finalNotes || `Setoran Tabungan: ${targetGoal.name}`,
+        targetGoal.id
+      );
     } else if (activeTab === 'transfer') {
       txType = 'transfer';
       if (!formToAccountId) {
@@ -442,6 +474,22 @@ export default function TransactionsSection({
         setFormError('Tambahkan kategori pengeluaran untuk mencatat biaya admin transfer.');
         return;
       }
+    }
+
+    const previousSavingsGoalId =
+      editingTransaction && isSavingsGoalDeposit(editingTransaction, savingsGoals)
+        ? getSavingsGoalIdForTransaction(editingTransaction, savingsGoals)
+        : null;
+    const nextSavingsGoalId = activeTab === 'savings' ? formSavingsGoalId : null;
+    if (
+      activeTab !== 'savings' &&
+      editingTransaction &&
+      isSavingsGoalDeposit(editingTransaction, savingsGoals)
+    ) {
+      finalNotes = finalNotes
+        .replace(/\s*\[savings_goal:[^\]]+\]/gi, '')
+        .replace(/^(?:setoran\s+)?tabungan:\s*.+?(?:\s+-\s+|$)/i, '')
+        .trim();
     }
 
     setIsSubmitting(true);
@@ -481,30 +529,94 @@ export default function TransactionsSection({
             }
           : null;
 
-      if (editingTransaction) {
-        const { error } = await supabase
-          .from('transactions')
-          .update(payload)
-          .eq('id', editingTransaction.id);
-        if (error) throw error;
+      const goalAdjustments: { goalId: string; delta: number }[] = [];
+      if (previousSavingsGoalId && previousSavingsGoalId === nextSavingsGoalId) {
+        goalAdjustments.push({
+          goalId: previousSavingsGoalId,
+          delta: finalAmount - Number(editingTransaction?.amount ?? 0),
+        });
       } else {
-        const { error } = await supabase
-          .from('transactions')
-          .insert(adminFeePayload ? [payload, adminFeePayload] : [payload]);
-        if (error) throw error;
-
-        if (activeTab === 'savings' && formSavingsGoalId) {
-          const targetGoal = savingsGoals.find((g) => g.id === formSavingsGoalId);
-          if (targetGoal) {
-            await supabase
-              .from('savings_goals')
-              .update({ current_amount: Number(targetGoal.current_amount || 0) + finalAmount })
-              .eq('id', formSavingsGoalId);
-          }
+        if (previousSavingsGoalId) {
+          goalAdjustments.push({
+            goalId: previousSavingsGoalId,
+            delta: -Number(editingTransaction?.amount ?? 0),
+          });
+        }
+        if (nextSavingsGoalId) {
+          goalAdjustments.push({ goalId: nextSavingsGoalId, delta: finalAmount });
         }
       }
 
-      await Promise.all([fetchTransactions(), onRefreshData()]);
+      const appliedGoalAdjustments: { goalId: string; delta: number }[] = [];
+      let previousGoalWasMissing = Boolean(
+        editingTransaction &&
+          isSavingsGoalDeposit(editingTransaction, savingsGoals) &&
+          !previousSavingsGoalId
+      );
+      try {
+        for (const adjustment of goalAdjustments) {
+          const appliedDelta = await adjustSavingsGoalAmount(
+            adjustment.goalId,
+            adjustment.delta
+          );
+          if (appliedDelta === null) {
+            if (adjustment.goalId === nextSavingsGoalId) {
+              throw new Error('Target tabungan yang dipilih sudah tidak tersedia.');
+            }
+            previousGoalWasMissing = true;
+            continue;
+          }
+          if (appliedDelta !== 0) {
+            appliedGoalAdjustments.push({
+              goalId: adjustment.goalId,
+              delta: appliedDelta,
+            });
+          }
+        }
+
+        if (editingTransaction) {
+          const { error } = await supabase
+            .from('transactions')
+            .update(payload)
+            .eq('id', editingTransaction.id)
+            .eq('user_id', userId);
+          if (error) throw error;
+        } else {
+          const { error } = await supabase
+            .from('transactions')
+            .insert(adminFeePayload ? [payload, adminFeePayload] : [payload]);
+          if (error) throw error;
+        }
+      } catch (error: unknown) {
+        const rollbackErrors: string[] = [];
+        for (const adjustment of appliedGoalAdjustments.reverse()) {
+          try {
+            const restoredDelta = await adjustSavingsGoalAmount(
+              adjustment.goalId,
+              -adjustment.delta
+            );
+            if (restoredDelta === null) {
+              rollbackErrors.push(`Target ${adjustment.goalId} tidak ditemukan.`);
+            }
+          } catch (rollbackError: unknown) {
+            rollbackErrors.push(getErrorMessage(rollbackError));
+          }
+        }
+        if (rollbackErrors.length > 0) {
+          throw new Error(
+            `${getErrorMessage(error)} Gagal memulihkan saldo target tabungan: ${rollbackErrors.join('; ')}`
+          );
+        }
+        throw error;
+      }
+
+      await onRefreshData();
+      if (previousGoalWasMissing) {
+        addToast(
+          'error',
+          'Transaksi tersimpan, tetapi target tabungan sebelumnya tidak ditemukan sehingga saldonya tidak dapat disesuaikan.'
+        );
+      }
       setAdminFee('');
       closeTransactionModal();
     } catch (err: unknown) {
@@ -522,23 +634,69 @@ export default function TransactionsSection({
   };
 
   const handleDeleteTransaction = async (tx: Transaction) => {
+    const isSavingsDeposit = isSavingsGoalDeposit(tx, savingsGoals);
+    const savingsGoalId = isSavingsDeposit
+      ? getSavingsGoalIdForTransaction(tx, savingsGoals)
+      : null;
     setConfirmState({
       title: 'Hapus Transaksi',
-      message: 'Hapus transaksi ini? Saldo dompet akan otomatis disesuaikan kembali.',
+      message: isSavingsDeposit
+        ? savingsGoalId
+          ? 'Hapus setoran ini? Saldo dompet dan saldo target tabungan akan disesuaikan kembali.'
+          : 'Hapus setoran ini? Setoran tidak terhubung ke target tabungan aktif, jadi saldo target tidak dapat disesuaikan.'
+        : 'Hapus transaksi ini? Saldo dompet akan otomatis disesuaikan kembali.',
       onConfirm: async () => {
+        let appliedGoalDelta: number | null = savingsGoalId ? 0 : null;
         try {
-          const { error } = await supabase
+          if (savingsGoalId) {
+            appliedGoalDelta = await adjustSavingsGoalAmount(
+              savingsGoalId,
+              -Number(tx.amount)
+            );
+          }
+
+          const { data: deletedTransaction, error } = await supabase
             .from('transactions')
             .delete()
-            .eq('id', tx.id);
+            .eq('id', tx.id)
+            .eq('user_id', userId)
+            .select('id')
+            .maybeSingle();
 
           if (error) throw error;
+          if (!deletedTransaction) {
+            throw new Error('Transaksi tidak ditemukan atau sudah dihapus.');
+          }
+        } catch (err: unknown) {
+          if (appliedGoalDelta !== null && appliedGoalDelta !== 0 && savingsGoalId) {
+            try {
+              const restoredDelta = await adjustSavingsGoalAmount(
+                savingsGoalId,
+                -appliedGoalDelta
+              );
+              if (restoredDelta === null) {
+                throw new Error('Target tabungan tidak ditemukan.');
+              }
+            } catch (rollbackError: unknown) {
+              addToast(
+                'error',
+                `Gagal menghapus transaksi: ${getErrorMessage(err)} Saldo target gagal dipulihkan: ${getErrorMessage(rollbackError)}`
+              );
+              return;
+            }
+          }
+          addToast('error', `Gagal menghapus transaksi: ${getErrorMessage(err)}`);
+          return;
+        }
 
-          await fetchTransactions();
-          await onRefreshData();
-          setToast({ type: 'success', message: 'Transaksi berhasil dihapus.' });
-        } catch (err: any) {
-          setToast({ type: 'error', message: `Gagal menghapus transaksi: ${err.message}` });
+        await onRefreshData();
+        if (isSavingsDeposit && appliedGoalDelta === null) {
+          addToast(
+            'error',
+            'Transaksi dihapus, tetapi target tabungan terkait tidak ditemukan sehingga saldonya tidak dapat disesuaikan.'
+          );
+        } else {
+          addToast('success', 'Transaksi berhasil dihapus.');
         }
       },
     });
@@ -547,9 +705,13 @@ export default function TransactionsSection({
   const handleAddCategory = async () => {
     if (!newCategoryName.trim()) return;
     try {
-      const { data: authData } = await supabase.auth.getUser();
-      const userId = authData?.user?.id;
-      const catPayload: Record<string, any> = {
+      const catPayload: {
+        name: string;
+        type: 'income' | 'expense';
+        icon: string;
+        pillar: BudgetPillar;
+        user_id?: string;
+      } = {
         name: newCategoryName.trim(),
         type: activeTab === 'income' ? 'income' : 'expense',
         icon: newCategoryIcon,
@@ -571,10 +733,10 @@ export default function TransactionsSection({
       setNewCategoryName('');
       setNewCategoryIcon('tag');
       setNewCategoryPillar('needs');
-      onRefreshData();
-      setToast({ type: 'success', message: 'Kategori berhasil ditambahkan.' });
-    } catch (err: any) {
-      setToast({ type: 'error', message: `Gagal menambah kategori: ${err.message}` });
+      await onRefreshData();
+      addToast('success', 'Kategori berhasil ditambahkan.');
+    } catch (err: unknown) {
+      addToast('error', `Gagal menambah kategori: ${getErrorMessage(err)}`);
     }
   };
 
@@ -593,13 +755,13 @@ export default function TransactionsSection({
 
           setLocalCategories((prev) => prev.filter((c) => c.id !== categoryId));
           if (formCategoryId === categoryId) setFormCategoryId('');
-          onRefreshData();
-          setToast({ type: 'success', message: 'Kategori berhasil dihapus.' });
-        } catch (err: any) {
-          setToast({
-            type: 'error',
-            message: `Kategori tidak dapat dihapus karena masih digunakan pada transaksi: ${err.message}`,
-          });
+          await onRefreshData();
+          addToast('success', 'Kategori berhasil dihapus.');
+        } catch (err: unknown) {
+          addToast(
+            'error',
+            `Kategori tidak dapat dihapus karena masih digunakan pada transaksi: ${getErrorMessage(err)}`
+          );
         }
       },
     });
@@ -607,22 +769,56 @@ export default function TransactionsSection({
 
   // Filtered & Grouped transactions
   const filteredTransactions = useMemo(() => {
-    if (!searchQuery.trim()) return transactions;
-    const q = searchQuery.toLowerCase();
+    const query = searchQuery.trim().toLocaleLowerCase('id-ID');
     return transactions.filter((tx) => {
+      const transactionDate = tx.date.slice(0, 10);
+      if (startDate && transactionDate < startDate) return false;
+      if (endDate && transactionDate > endDate) return false;
+      if (typeFilter !== 'all' && tx.type !== typeFilter) return false;
+      if (
+        accountFilter !== 'all' &&
+        tx.account_id !== accountFilter &&
+        tx.to_account_id !== accountFilter
+      ) {
+        return false;
+      }
+      if (
+        categoryFilter !== 'all' &&
+        (categoryFilter === '__uncategorized__'
+          ? Boolean(tx.category_id)
+          : tx.category_id !== categoryFilter)
+      ) {
+        return false;
+      }
+      if (!query) return true;
+
       const acc = accounts.find((a) => a.id === tx.account_id)?.name.toLowerCase() || '';
       const toAcc = accounts.find((a) => a.id === tx.to_account_id)?.name.toLowerCase() || '';
       const cat = localCategories.find((c) => c.id === tx.category_id)?.name.toLowerCase() || '';
-      const note = (tx.note || '').toLowerCase();
-      return acc.includes(q) || toAcc.includes(q) || cat.includes(q) || note.includes(q);
+      const note = getSavingsGoalDisplayNote(tx.note).toLowerCase();
+      return (
+        acc.includes(query) ||
+        toAcc.includes(query) ||
+        cat.includes(query) ||
+        note.includes(query)
+      );
     });
-  }, [transactions, searchQuery, accounts, localCategories]);
+  }, [
+    transactions,
+    startDate,
+    endDate,
+    searchQuery,
+    typeFilter,
+    accountFilter,
+    categoryFilter,
+    accounts,
+    localCategories,
+  ]);
 
   const groupedTransactions = useMemo(() => {
     const groups: Record<string, Transaction[]> = {};
     filteredTransactions.forEach((tx) => {
-      const d = new Date(tx.date);
-      const dateKey = !isNaN(d.getTime()) ? toLocalDateInput(d) : tx.date.slice(0, 10);
+      const dateKey = tx.date.slice(0, 10);
       if (!groups[dateKey]) groups[dateKey] = [];
       groups[dateKey].push(tx);
     });
@@ -675,6 +871,28 @@ export default function TransactionsSection({
     setStartDate(defaultFilterRange.startDate);
     setEndDate(defaultFilterRange.endDate);
     setSearchQuery('');
+    setTypeFilter('all');
+    setAccountFilter('all');
+    setCategoryFilter('all');
+  };
+
+  const handleExportFilteredTransactions = () => {
+    if (filteredTransactions.length === 0) {
+      addToast('error', 'Tidak ada transaksi yang sesuai filter untuk diekspor.');
+      return;
+    }
+
+    try {
+      exportTransactionsToCsv(
+        filteredTransactions,
+        accounts,
+        localCategories,
+        `filter-${startDate || 'awal'}-${endDate || 'akhir'}`
+      );
+      addToast('success', `${filteredTransactions.length} transaksi berhasil diekspor.`);
+    } catch (error: unknown) {
+      addToast('error', `Gagal mengekspor transaksi: ${getErrorMessage(error)}`);
+    }
   };
 
   const openBatchModal = () => {
@@ -886,12 +1104,9 @@ export default function TransactionsSection({
       const { error } = await supabase.from('transactions').insert(payloadRows);
       if (error) throw error;
 
-      await Promise.all([fetchTransactions(), onRefreshData()]);
+      await onRefreshData();
       setIsBatchModalOpen(false);
-      setToast({
-        type: 'success',
-        message: `Berhasil menyimpan ${payloadRows.length} transaksi sekaligus!`,
-      });
+      addToast('success', `Berhasil menyimpan ${payloadRows.length} transaksi sekaligus!`);
     } catch (error: unknown) {
       const message =
         typeof error === 'object' && error !== null && 'message' in error &&
@@ -922,8 +1137,8 @@ export default function TransactionsSection({
       {/* Header */}
       <div className="flex items-center justify-between gap-3 sm:gap-4">
         <div className="min-w-0">
-          <h1 className="text-2xl font-bold text-slate-800">Transaksi</h1>
-          <p className="text-sm text-slate-500 mt-0.5">Uangmu lari ke mana aja?</p>
+          <h1 className="text-2xl font-bold text-slate-100">Transaksi</h1>
+          <p className="text-sm text-slate-400 mt-0.5">Uangmu lari ke mana aja?</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <button
@@ -948,7 +1163,7 @@ export default function TransactionsSection({
       {/* Filter Bar */}
       <div className="flex flex-col gap-3 rounded-2xl border border-white/[0.08] bg-slate-800/60 p-3 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)] lg:flex-row lg:items-center">
         <div className="grid min-w-0 grid-cols-[1fr_auto_1fr] items-center gap-1.5 rounded-xl border border-white/[0.06] bg-slate-950/50 px-3 py-2 text-sm focus-within:border-emerald-500/40 md:flex md:flex-wrap md:items-center md:gap-2">
-          <span className="hidden font-medium text-slate-500 md:inline">Filter</span>
+          <span className="hidden font-medium text-slate-400 md:inline">Filter</span>
           <CustomDatePicker
             mode="date"
             value={startDate}
@@ -973,7 +1188,7 @@ export default function TransactionsSection({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Cari data..."
-            className="w-full rounded-xl bg-transparent py-2 pl-9 pr-4 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
+            className="w-full rounded-xl bg-transparent py-2 pl-9 pr-4 text-sm text-slate-100 placeholder:text-slate-400 focus:outline-none"
           />
         </div>
 
@@ -1002,14 +1217,87 @@ export default function TransactionsSection({
         </div>
       </div>
 
+      <div className="grid gap-3 rounded-2xl border border-white/[0.08] bg-slate-800/60 p-3 sm:grid-cols-2 xl:grid-cols-4">
+        <label className="space-y-1">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+            Tipe transaksi
+          </span>
+          <select
+            value={typeFilter}
+            onChange={(event) => {
+              const nextType = event.target.value;
+              if (
+                nextType === 'all' ||
+                nextType === 'income' ||
+                nextType === 'expense' ||
+                nextType === 'transfer'
+              ) {
+                setTypeFilter(nextType);
+              }
+            }}
+            aria-label="Filter tipe transaksi"
+            className="w-full rounded-lg border border-white/[0.1] bg-slate-950/60 px-3 py-2 text-sm text-slate-100 focus:border-emerald-500/50 focus:outline-none"
+          >
+            <option value="all">Semua</option>
+            <option value="income">Pemasukan</option>
+            <option value="expense">Pengeluaran</option>
+            <option value="transfer">Transfer</option>
+          </select>
+        </label>
+        <label className="space-y-1">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+            Dompet
+          </span>
+          <select
+            value={accountFilter}
+            onChange={(event) => setAccountFilter(event.target.value)}
+            aria-label="Filter dompet"
+            className="w-full rounded-lg border border-white/[0.1] bg-slate-950/60 px-3 py-2 text-sm text-slate-100 focus:border-emerald-500/50 focus:outline-none"
+          >
+            <option value="all">Semua Dompet</option>
+            {accounts.map((account) => (
+              <option key={account.id} value={account.id}>
+                {account.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="space-y-1">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+            Kategori
+          </span>
+          <select
+            value={categoryFilter}
+            onChange={(event) => setCategoryFilter(event.target.value)}
+            aria-label="Filter kategori"
+            className="w-full rounded-lg border border-white/[0.1] bg-slate-950/60 px-3 py-2 text-sm text-slate-100 focus:border-emerald-500/50 focus:outline-none"
+          >
+            <option value="all">Semua Kategori</option>
+            <option value="__uncategorized__">Tanpa Kategori</option>
+            {localCategories.map((category) => (
+              <option key={category.id} value={category.id}>
+                {category.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="flex items-end">
+          <button
+            type="button"
+            onClick={handleExportFilteredTransactions}
+            disabled={filteredTransactions.length === 0}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-sm font-semibold text-emerald-300 transition hover:bg-emerald-500/15 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Download className="h-4 w-4" />
+            Ekspor CSV ({filteredTransactions.length})
+          </button>
+        </div>
+      </div>
+
       {/* Date-Grouped Transactions */}
       <div className="space-y-4">
-        {loading ? (
-          <div className="bg-white p-12 text-center rounded-2xl border border-slate-100 text-slate-400">
-            Memuat transaksi...
-          </div>
-        ) : sortedDateKeys.length === 0 ? (
-          <div className="bg-white p-12 text-center rounded-2xl border border-slate-100 text-slate-400">
+        {sortedDateKeys.length === 0 ? (
+          <div className="bg-slate-800 p-12 text-center rounded-2xl border border-slate-700 text-slate-400">
             Tidak ada transaksi pada rentang tanggal ini.
           </div>
         ) : (
@@ -1075,20 +1363,21 @@ export default function TransactionsSection({
                         }`;
                       }
 
-                      let amountColor = 'text-rose-600';
+                      let amountColor = 'text-rose-400';
                       let amountPrefix = '-';
                       if (isTransfer) {
-                        amountColor = 'text-blue-600';
+                        amountColor = 'text-sky-400';
                         amountPrefix = '';
                       } else if (tx.type === 'income') {
-                        amountColor = 'text-emerald-600';
+                        amountColor = 'text-emerald-400';
                         amountPrefix = '+';
                       }
+                      const transactionNote = getSavingsGoalDisplayNote(tx.note);
                       const transactionTitle = isTransfer
-                        ? tx.note?.trim() && !tx.note.trim().toLowerCase().startsWith('[transfer')
-                          ? tx.note
+                        ? transactionNote && !transactionNote.toLowerCase().startsWith('[transfer')
+                          ? transactionNote
                           : 'Pindah Pos'
-                        : tx.note ||
+                        : transactionNote ||
                           (tx.type === 'income'
                             ? 'Pemasukan'
                             : tx.type === 'expense'
@@ -1129,7 +1418,7 @@ export default function TransactionsSection({
                                   {transactionTitle}
                                 </div>
                                 <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-slate-400">
-                                  <span className="shrink-0 text-slate-500">
+                                  <span className="shrink-0 text-slate-400">
                                     {renderCategoryIcon(
                                       category?.icon,
                                       category?.name ?? (isTransfer ? 'Pindah Pos' : undefined),
@@ -1159,14 +1448,14 @@ export default function TransactionsSection({
                                 <button
                                   onClick={() => openEditModal(tx)}
                                   title="Edit"
-                                  className="cursor-pointer rounded-lg p-2 text-slate-500 transition-colors hover:bg-white/[0.05] hover:text-slate-200"
+                                  className="cursor-pointer rounded-lg p-2 text-slate-400 transition-colors hover:bg-white/[0.05] hover:text-slate-200"
                                 >
                                   <Edit2 className="w-4 h-4" />
                                 </button>
                                 <button
                                   onClick={() => handleDeleteTransaction(tx)}
                                   title="Hapus"
-                                  className="cursor-pointer rounded-lg p-2 text-slate-500 transition-colors hover:bg-rose-500/10 hover:text-rose-400"
+                                  className="cursor-pointer rounded-lg p-2 text-slate-400 transition-colors hover:bg-rose-500/10 hover:text-rose-400"
                                 >
                                   <Trash2 className="w-4 h-4" />
                                 </button>
@@ -1212,7 +1501,7 @@ export default function TransactionsSection({
                                     {transactionTitle}
                                   </div>
                                   <div className="mt-1 flex min-w-0 items-start gap-1.5 text-xs text-slate-400">
-                                    <span className="mt-0.5 shrink-0 text-slate-500">
+                                    <span className="mt-0.5 shrink-0 text-slate-400">
                                       {renderCategoryIcon(
                                         category?.icon,
                                         category?.name ?? (isTransfer ? 'Pindah Pos' : undefined),
@@ -1289,21 +1578,21 @@ export default function TransactionsSection({
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 overflow-y-auto">
           <div
-            className={`bg-white rounded-3xl shadow-2xl w-full max-w-lg overflow-hidden border border-slate-100 my-8 ${
+            className={`bg-slate-800 rounded-3xl shadow-2xl w-full max-w-lg overflow-hidden border border-slate-700 my-8 ${
               isModalClosing
                 ? 'animate-[modalOut_160ms_ease-out_both]'
                 : 'animate-[modalIn_0.22s_var(--ease-spring)_both]'
             }`}
           >
             {/* Modal Header */}
-            <div className="flex items-center justify-between px-6 py-5 border-b border-slate-100 bg-slate-50/50">
-              <h2 className="text-lg font-bold text-slate-800">
+            <div className="flex items-center justify-between px-6 py-5 border-b border-slate-700 bg-slate-900/50">
+              <h2 className="text-lg font-bold text-slate-100">
                 {editingTransaction ? 'Edit Transaksi' : 'Transaksi Baru'}
               </h2>
               <button
                 type="button"
                 onClick={closeTransactionModal}
-                className="p-2 text-slate-400 hover:text-slate-600 rounded-xl hover:bg-slate-100 transition-colors cursor-pointer"
+                className="p-2 text-slate-400 hover:text-slate-200 rounded-xl hover:bg-slate-700 transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1311,7 +1600,7 @@ export default function TransactionsSection({
 
             <form onSubmit={handleSaveTransaction} className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
               {/* 4 Transaction Type Tabs */}
-              <div className="grid grid-cols-4 gap-1.5 bg-slate-100 p-1.5 rounded-2xl">
+              <div className="grid grid-cols-4 gap-1.5 bg-slate-700 p-1.5 rounded-2xl">
                 <button
                   type="button"
                   onClick={() => {
@@ -1321,8 +1610,8 @@ export default function TransactionsSection({
                   }}
                   className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                     activeTab === 'expense'
-                      ? 'bg-white text-rose-600 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-700'
+                      ? 'bg-slate-800 text-rose-400 shadow-sm'
+                      : 'text-slate-400 hover:text-slate-300'
                   }`}
                 >
                   <TrendingDown className="w-3.5 h-3.5" />
@@ -1337,8 +1626,8 @@ export default function TransactionsSection({
                   }}
                   className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                     activeTab === 'income'
-                      ? 'bg-white text-emerald-600 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-700'
+                      ? 'bg-slate-800 text-emerald-400 shadow-sm'
+                      : 'text-slate-400 hover:text-slate-300'
                   }`}
                 >
                   <TrendingUp className="w-3.5 h-3.5" />
@@ -1353,8 +1642,8 @@ export default function TransactionsSection({
                   }}
                   className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                     activeTab === 'transfer'
-                      ? 'bg-white text-blue-600 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-700'
+                      ? 'bg-slate-800 text-sky-400 shadow-sm'
+                      : 'text-slate-400 hover:text-slate-300'
                   }`}
                 >
                   <ArrowLeftRight className="w-3.5 h-3.5" />
@@ -1368,8 +1657,8 @@ export default function TransactionsSection({
                   }}
                   className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                     activeTab === 'savings'
-                      ? 'bg-white text-amber-600 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-700'
+                      ? 'bg-slate-800 text-amber-400 shadow-sm'
+                      : 'text-slate-400 hover:text-slate-300'
                   }`}
                 >
                   <PiggyBank className="w-3.5 h-3.5" />
@@ -1378,7 +1667,7 @@ export default function TransactionsSection({
               </div>
 
               {/* Big Amount Input & Quick-Add Pills */}
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-center space-y-3">
+              <div className="bg-slate-900 border border-slate-700 rounded-2xl p-4 text-center space-y-3">
                 <div className="flex items-center justify-center gap-2">
                   <span className="text-xl font-bold text-slate-400">Rp</span>
                   <input
@@ -1387,7 +1676,7 @@ export default function TransactionsSection({
                     value={formAmount}
                     onChange={(e) => setFormAmount(formatThousands(e.target.value))}
                     placeholder="0"
-                    className="w-48 text-center text-3xl font-extrabold text-slate-800 bg-transparent focus:outline-none"
+                    className="w-48 text-center text-3xl font-extrabold text-slate-100 bg-transparent focus:outline-none"
                   />
                 </div>
 
@@ -1404,7 +1693,7 @@ export default function TransactionsSection({
                         key={btn.val}
                         type="button"
                         onClick={() => handleQuickAddAmount(btn.val)}
-                        className="px-3 py-1 rounded-full text-xs font-semibold bg-white border border-slate-200 text-slate-600 hover:border-rose-400 hover:text-rose-600 transition-colors cursor-pointer"
+                        className="px-3 py-1 rounded-full text-xs font-semibold bg-slate-800 border border-slate-700 text-slate-400 hover:border-rose-400 hover:text-rose-400 transition-colors cursor-pointer"
                       >
                         {btn.label}
                       </button>
@@ -1421,7 +1710,7 @@ export default function TransactionsSection({
                         key={btn.val}
                         type="button"
                         onClick={() => handleQuickAddAmount(btn.val)}
-                        className="px-3 py-1 rounded-full text-xs font-semibold bg-white border border-slate-200 text-slate-600 hover:border-emerald-400 hover:text-emerald-600 transition-colors cursor-pointer"
+                        className="px-3 py-1 rounded-full text-xs font-semibold bg-slate-800 border border-slate-700 text-slate-400 hover:border-emerald-400 hover:text-emerald-400 transition-colors cursor-pointer"
                       >
                         {btn.label}
                       </button>
@@ -1438,7 +1727,7 @@ export default function TransactionsSection({
                         key={btn.val}
                         type="button"
                         onClick={() => handleQuickAddAmount(btn.val)}
-                        className="px-3 py-1 rounded-full text-xs font-semibold bg-white border border-slate-200 text-slate-600 hover:border-blue-400 hover:text-blue-600 transition-colors cursor-pointer"
+                        className="px-3 py-1 rounded-full text-xs font-semibold bg-slate-800 border border-slate-700 text-slate-400 hover:border-blue-400 hover:text-sky-400 transition-colors cursor-pointer"
                       >
                         {btn.label}
                       </button>
@@ -1447,8 +1736,8 @@ export default function TransactionsSection({
               </div>
 
               {activeTab === 'transfer' && !editingTransaction && (
-                <div className="space-y-2 rounded-2xl border border-blue-200 bg-blue-50/60 p-3">
-                  <label className="block text-xs font-semibold text-blue-700">
+                <div className="space-y-2 rounded-2xl border border-sky-500/30 bg-sky-500/10 p-3">
+                  <label className="block text-xs font-semibold text-sky-300">
                     Biaya Admin (Opsional)
                   </label>
                   <div className="flex items-center gap-1.5">
@@ -1459,7 +1748,7 @@ export default function TransactionsSection({
                       value={adminFee}
                       onChange={(e) => setAdminFee(formatThousands(e.target.value))}
                       placeholder="0"
-                      className="w-full bg-transparent text-sm font-semibold text-slate-700 focus:outline-none"
+                      className="w-full bg-transparent text-sm font-semibold text-slate-300 focus:outline-none"
                     />
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -1468,14 +1757,14 @@ export default function TransactionsSection({
                         key={fee}
                         type="button"
                         onClick={() => setAdminFee(fee ? fee.toLocaleString('id-ID') : '')}
-                        className="rounded-full border border-blue-200 bg-white px-2.5 py-1 text-xs font-semibold text-blue-700 transition-colors hover:border-blue-400"
+                        className="rounded-full border border-sky-500/30 bg-slate-800 px-2.5 py-1 text-xs font-semibold text-sky-300 transition-colors hover:border-blue-400"
                       >
                         {formatRupiah(fee)}
                       </button>
                     ))}
                   </div>
                   {rawNumericTransferAdmin > 0 && (
-                    <p className="text-xs font-semibold text-blue-700">
+                    <p className="text-xs font-semibold text-sky-300">
                       Total dipotong dari{' '}
                       {accounts.find((account) => account.id === formAccountId)?.name ??
                         'Dompet'}: {formatRupiah(rawNumericAmount + rawNumericTransferAdmin)}
@@ -1486,7 +1775,7 @@ export default function TransactionsSection({
 
               {/* Date & Account 2-Column Grid */}
               <div className="grid grid-cols-1 gap-3">
-                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3">
+                <div className="bg-slate-900 border border-slate-700 rounded-2xl p-3">
                   <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
                     TANGGAL
                   </label>
@@ -1498,7 +1787,7 @@ export default function TransactionsSection({
                   />
                 </div>
 
-                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3">
+                <div className="bg-slate-900 border border-slate-700 rounded-2xl p-3">
                   <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
                     {activeTab === 'transfer' ? 'Dari Dompet' : 'Dompet'}
                   </label>
@@ -1509,7 +1798,7 @@ export default function TransactionsSection({
                       setFormAccountId(accountId);
                       if (formToAccountId === accountId) setFormToAccountId('');
                     }}
-                    className="w-full pr-9 text-sm font-semibold text-slate-700 bg-transparent focus:outline-none"
+                    className="w-full pr-9 text-sm font-semibold text-slate-300 bg-transparent focus:outline-none"
                   >
                     <option value="">Pilih Dompet</option>
                     {accounts.map((acc) => (
@@ -1521,14 +1810,14 @@ export default function TransactionsSection({
 
               {/* Destination Account (Transfer) or Savings Goal (Tabungan) */}
               {activeTab === 'transfer' && (
-                <div className="bg-blue-50/60 border border-blue-200 rounded-2xl p-3">
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-blue-600 mb-1.5">
+                <div className="bg-sky-500/10 border border-sky-500/30 rounded-2xl p-3">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-sky-400 mb-1.5">
                     Ke Dompet Tujuan
                   </label>
                   <select
                     value={formToAccountId}
                     onChange={(e) => setFormToAccountId(e.target.value)}
-                    className="w-full pr-9 text-sm font-semibold text-slate-700 bg-transparent focus:outline-none"
+                    className="w-full pr-9 text-sm font-semibold text-slate-300 bg-transparent focus:outline-none"
                   >
                     <option value="">Pilih Dompet Tujuan</option>
                     {accounts.filter((acc) => acc.id !== formAccountId).map((acc) => (
@@ -1539,14 +1828,14 @@ export default function TransactionsSection({
               )}
 
               {activeTab === 'savings' && (
-                <div className="bg-amber-50/60 border border-amber-200 rounded-2xl p-3">
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-amber-700 mb-1.5">
+                <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-3">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-amber-300 mb-1.5">
                     Target Tabungan
                   </label>
                   <select
                     value={formSavingsGoalId}
                     onChange={(e) => setFormSavingsGoalId(e.target.value)}
-                    className="w-full pr-9 text-sm font-semibold text-slate-700 bg-transparent focus:outline-none"
+                    className="w-full pr-9 text-sm font-semibold text-slate-300 bg-transparent focus:outline-none"
                   >
                     <option value="">Pilih Target Tabungan</option>
                     {savingsGoals.map((goal) => (
@@ -1560,25 +1849,25 @@ export default function TransactionsSection({
               )}
 
               {/* note Input */}
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3">
+              <div className="bg-slate-900 border border-slate-700 rounded-2xl p-3">
                 <input
                   type="text"
                   value={formNotes}
                   onChange={(e) => setFormNotes(e.target.value)}
                   placeholder="Catatan transaksi..."
-                  className="w-full text-sm text-slate-700 bg-transparent focus:outline-none"
+                  className="w-full text-sm text-slate-300 bg-transparent focus:outline-none"
                 />
               </div>
 
               {/* Admin Fee Input (Expense & Transfer) */}
               {activeTab === 'expense' && (
-                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-1.5">
+                <div className="bg-slate-900 border border-slate-700 rounded-2xl p-3 space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <label className="text-xs font-semibold text-slate-500">
+                    <label className="text-xs font-semibold text-slate-400">
                       Biaya Admin (Opsional)
                     </label>
                     {rawNumericAdmin > 0 && (
-                      <span className="text-xs font-bold text-rose-600">
+                      <span className="text-xs font-bold text-rose-400">
                         Total dipotong: {formatRupiah(rawNumericAmount + rawNumericAdmin)}
                       </span>
                     )}
@@ -1591,7 +1880,7 @@ export default function TransactionsSection({
                       value={formAdminFee}
                       onChange={(e) => setFormAdminFee(formatThousands(e.target.value))}
                       placeholder="0"
-                      className="w-full text-sm font-semibold text-slate-700 bg-transparent focus:outline-none"
+                      className="w-full text-sm font-semibold text-slate-300 bg-transparent focus:outline-none"
                     />
                   </div>
                   <p className="text-[11px] text-slate-400">
@@ -1604,13 +1893,13 @@ export default function TransactionsSection({
               {isCategoryRequired && (
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
                       {activeTab === 'income' ? 'DARI MANA?' : 'UNTUK APA?'}
                     </span>
                     <button
                       type="button"
                       onClick={() => setIsCategoryModalOpen((prev) => !prev)}
-                      className="text-xs font-bold text-emerald-600 hover:text-emerald-700 cursor-pointer"
+                      className="text-xs font-bold text-emerald-400 hover:text-emerald-300 cursor-pointer"
                     >
                       + Kelola
                     </button>
@@ -1618,14 +1907,14 @@ export default function TransactionsSection({
 
                   {/* Quick Add / Delete Category Drawer */}
                   {isCategoryModalOpen && (
-                    <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-3 space-y-3">
+                    <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-3 space-y-3">
                       <div className="flex items-center gap-2">
                         <input
                           type="text"
                           value={newCategoryName}
                           onChange={(e) => setNewCategoryName(e.target.value)}
                           placeholder="Nama kategori baru (misal: Food & Dining)..."
-                          className="flex-1 px-3 py-1.5 text-xs bg-white border border-emerald-200 rounded-xl focus:outline-none"
+                          className="flex-1 px-3 py-1.5 text-xs bg-slate-800 border border-emerald-500/30 rounded-xl focus:outline-none"
                         />
                         <button
                           type="button"
@@ -1638,7 +1927,7 @@ export default function TransactionsSection({
 
                       {activeTab === 'expense' && (
                         <div className="space-y-1.5">
-                          <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-800">
+                          <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-300">
                             Pilar Anggaran
                           </span>
                           <div className="grid grid-cols-3 gap-1.5">
@@ -1654,7 +1943,7 @@ export default function TransactionsSection({
                                 className={`py-2 rounded-xl text-xs font-bold transition-all cursor-pointer border ${
                                   newCategoryPillar === p.id
                                     ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm'
-                                    : 'bg-white border-emerald-200 text-slate-700 hover:bg-emerald-50'
+                                    : 'bg-slate-800 border-emerald-500/30 text-slate-300 hover:bg-emerald-500/10'
                                 }`}
                               >
                                 {p.label}
@@ -1665,7 +1954,7 @@ export default function TransactionsSection({
                       )}
 
                       <div className="space-y-1.5">
-                        <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-800">
+                        <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-300">
                           Pilih Ikon
                         </span>
                         <div className="grid max-h-56 grid-cols-6 gap-2 overflow-y-auto p-1 sm:grid-cols-8">
@@ -1681,8 +1970,8 @@ export default function TransactionsSection({
                                 aria-pressed={isSelected}
                                 className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-all cursor-pointer ${
                                   isSelected
-                                    ? 'bg-emerald-50 border-emerald-500 text-emerald-600 shadow-sm'
-                                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                                    ? 'bg-emerald-500/10 border-emerald-500 text-emerald-400 shadow-sm'
+                                    : 'bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700'
                                 }`}
                               >
                                 {renderCategoryIcon(option.id, option.label, 'w-5 h-5')}
@@ -1698,18 +1987,18 @@ export default function TransactionsSection({
                           return (
                             <span
                               key={cat.id}
-                              className="inline-flex items-center gap-1.5 bg-white border border-slate-200 px-2.5 py-1 rounded-lg text-xs text-slate-700"
+                              className="inline-flex items-center gap-1.5 bg-slate-800 border border-slate-700 px-2.5 py-1 rounded-lg text-xs text-slate-300"
                             >
                               <span>{cat.name}</span>
                               {catPillarLabel && (
-                                <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-medium">
+                                <span className="text-[10px] bg-slate-700 text-slate-400 px-1.5 py-0.5 rounded font-medium">
                                   {catPillarLabel}
                                 </span>
                               )}
                               <button
                                 type="button"
                                 onClick={() => handleDeleteCategory(cat.id)}
-                                className="text-rose-500 hover:text-rose-700 ml-1 cursor-pointer"
+                                className="text-rose-500 hover:text-rose-300 ml-1 cursor-pointer"
                               >
                                 <X className="w-3 h-3" />
                               </button>
@@ -1737,16 +2026,16 @@ export default function TransactionsSection({
                           }}
                           className={`flex min-h-[96px] flex-col items-center justify-center px-2.5 py-3 rounded-2xl border text-center transition-all cursor-pointer ${
                             isSelected
-                              ? 'bg-emerald-50 border-emerald-500 text-emerald-700 shadow-sm'
-                              : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                              ? 'bg-emerald-500/10 border-emerald-500 text-emerald-300 shadow-sm'
+                              : 'bg-slate-900 border-slate-700 text-slate-400 hover:bg-slate-700'
                           }`}
                         >
-                          <span className={isSelected ? 'mb-1.5 text-emerald-600' : 'mb-1.5 text-slate-400'}>
+                          <span className={isSelected ? 'mb-1.5 text-emerald-400' : 'mb-1.5 text-slate-400'}>
                             {renderCategoryIcon(cat.icon, cat.name, 'w-5 h-5')}
                           </span>
                           <span className="break-words text-center text-xs font-semibold leading-snug">{cat.name}</span>
                           {pillarLabel && (
-                            <span className="mt-1 rounded-full bg-slate-100 px-2 py-0.5 text-[9px] font-semibold text-slate-500">
+                            <span className="mt-1 rounded-full bg-slate-700 px-2 py-0.5 text-[9px] font-semibold text-slate-400">
                               {pillarLabel}
                             </span>
                           )}
@@ -1756,7 +2045,7 @@ export default function TransactionsSection({
                   </div>
 
                   {!formCategoryId && (
-                    <p className="text-xs text-amber-600 flex items-center gap-1.5">
+                    <p className="text-xs text-amber-400 flex items-center gap-1.5">
                       <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                       <span>Pilih kategori penggunaan terlebih dahulu sebelum menyimpan.</span>
                     </p>
@@ -1766,7 +2055,7 @@ export default function TransactionsSection({
 
               {/* Error Banner */}
               {formError && (
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 text-xs font-medium flex items-center gap-2">
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-medium flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
                   <span>{formError}</span>
                 </div>
@@ -1933,7 +2222,7 @@ export default function TransactionsSection({
 beli sarapan 15000
 bensin motor 30000 | Transportasi
 2026-11-30 | bayar listrik | 50000 | Tagihan & Utilitas`}
-                    className="w-full resize-y rounded-xl border border-white/[0.08] bg-slate-950/60 px-3.5 py-3 font-mono text-sm leading-6 text-slate-100 placeholder:text-slate-500 focus:border-emerald-500/50 focus:outline-none"
+                    className="w-full resize-y rounded-xl border border-white/[0.08] bg-slate-950/60 px-3.5 py-3 font-mono text-sm leading-6 text-slate-100 placeholder:text-slate-400 focus:border-emerald-500/50 focus:outline-none"
                   />
                   <div className="flex justify-end">
                     <button
@@ -2085,7 +2374,7 @@ bensin motor 30000 | Transportasi
                                       })
                                     }
                                     placeholder="0"
-                                    className={`h-9 w-full rounded-lg border bg-slate-950/60 px-2 text-right text-xs tabular-nums text-slate-100 placeholder:text-slate-600 focus:outline-none ${
+                                    className={`h-9 w-full rounded-lg border bg-slate-950/60 px-2 text-right text-xs tabular-nums text-slate-100 placeholder:text-slate-400 focus:outline-none ${
                                       hasError && getAmountValue(row.amount) <= 0
                                         ? 'border-rose-500/60'
                                         : 'border-white/[0.08]'
@@ -2102,7 +2391,7 @@ bensin motor 30000 | Transportasi
                                       updateBatchRow(row.id, { note: event.target.value })
                                     }
                                     placeholder="Keterangan..."
-                                    className={`h-9 w-full rounded-lg border bg-slate-950/60 px-2 text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none ${
+                                    className={`h-9 w-full rounded-lg border bg-slate-950/60 px-2 text-xs text-slate-100 placeholder:text-slate-400 focus:outline-none ${
                                       hasError ? 'border-rose-500/60' : 'border-white/[0.08]'
                                     }`}
                                   />
@@ -2152,7 +2441,7 @@ bensin motor 30000 | Transportasi
                                           )
                                         )
                                       }
-                                      className="rounded-lg p-1.5 text-slate-500 transition hover:bg-rose-500/10 hover:text-rose-400"
+                                      className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-500/10 hover:text-rose-400"
                                     >
                                       <Trash2 className="h-3.5 w-3.5" />
                                     </button>
@@ -2267,14 +2556,14 @@ bensin motor 30000 | Transportasi
       {/* Confirm Modal */}
       {confirmState && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-2xl p-5 shadow-xl max-w-sm w-full space-y-4 border border-slate-100">
-            <h3 className="text-base font-bold text-slate-800">{confirmState.title}</h3>
-            <p className="text-sm text-slate-600">{confirmState.message}</p>
+          <div className="bg-slate-800 rounded-2xl p-5 shadow-xl max-w-sm w-full space-y-4 border border-slate-700">
+            <h3 className="text-base font-bold text-slate-100">{confirmState.title}</h3>
+            <p className="text-sm text-slate-400">{confirmState.message}</p>
             <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
                 type="button"
                 onClick={() => setConfirmState(null)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors cursor-pointer"
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-700 text-slate-300 hover:bg-slate-600 transition-colors cursor-pointer"
               >
                 Batal
               </button>
@@ -2294,21 +2583,6 @@ bensin motor 30000 | Transportasi
         </div>
       )}
 
-      {/* Toast Notification */}
-      {toast && (
-        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-3 px-4 py-3 rounded-2xl shadow-lg border bg-white animate-fade-in">
-          {toast.type === 'success' ? (
-            <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-              <Check className="w-4 h-4" />
-            </div>
-          ) : (
-            <div className="w-8 h-8 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
-              <AlertCircle className="w-4 h-4" />
-            </div>
-          )}
-          <p className="text-xs font-medium text-slate-700 max-w-xs">{toast.message}</p>
-        </div>
-      )}
     </>
   );
 }

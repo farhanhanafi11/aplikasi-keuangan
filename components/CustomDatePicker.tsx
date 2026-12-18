@@ -129,11 +129,6 @@ export function CustomDatePicker({
   const [view, setView] = useState(() => getCalendarView(value, mode));
 
   useEffect(() => {
-    const safeValue = normalizeDateString(value, mode);
-    if (!isOpen) setView(getCalendarView(safeValue, mode));
-  }, [isOpen, mode, value]);
-
-  useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setIsOpen(false);
@@ -151,7 +146,10 @@ export function CustomDatePicker({
       type="button"
       aria-haspopup="dialog"
       aria-expanded={isOpen}
-      onClick={() => setIsOpen(true)}
+      onClick={() => {
+        setView(getCalendarView(safeValue, mode));
+        setIsOpen(true);
+      }}
       className={`inline-flex min-w-0 cursor-pointer items-center gap-2 text-left tabular-nums text-slate-100 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
         className ?? 'w-full justify-between rounded-xl px-3 py-2.5 text-sm'
       }`}

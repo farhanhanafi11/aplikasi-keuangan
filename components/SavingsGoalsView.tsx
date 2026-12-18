@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { formatDateIndo, formatRupiah, getTodayDate } from '@/lib/format';
+import { addSavingsGoalReference } from '@/lib/transactionUtils';
 import type { Account, SavingsGoal } from '@/types/finance';
 import { ConfirmDialog } from './ConfirmDialog';
 import { CustomDatePicker } from './CustomDatePicker';
@@ -111,6 +112,13 @@ export function SavingsGoalsView({
   const [fundDate, setFundDate] = useState(getTodayDate());
   const [fundNote, setFundNote] = useState('');
   const [savingFund, setSavingFund] = useState(false);
+  const [simulationGoalId, setSimulationGoalId] = useState(
+    () =>
+      savingsGoals.find(
+        (goal) => Number(goal.current_amount) < Number(goal.target_amount)
+      )?.id ?? ''
+  );
+  const [simulationMonthlyAmount, setSimulationMonthlyAmount] = useState(100_000);
 
   const openAddGoal = () => {
     const defaultDeadline = new Date();
@@ -230,6 +238,14 @@ export function SavingsGoalsView({
     setSavingFund(true);
     let insertedTxId: string | null = null;
     try {
+      const { data: currentGoal, error: currentGoalError } = await supabase
+        .from('savings_goals')
+        .select('current_amount')
+        .eq('id', fundModalGoal.id)
+        .eq('user_id', userId)
+        .single();
+      if (currentGoalError) throw currentGoalError;
+
       // Catat sebagai transaksi pengeluaran agar trigger_update_balance otomatis memotong saldo dompet
       const { data: insertedTx, error: txError } = await supabase
         .from('transactions')
@@ -241,7 +257,10 @@ export function SavingsGoalsView({
           type: 'expense',
           amount: fundAmount,
           date: fundDate,
-          note: fundNote.trim() || `Setoran Tabungan: ${fundModalGoal.name}`,
+          note: addSavingsGoalReference(
+            fundNote.trim() || `Setoran Tabungan: ${fundModalGoal.name}`,
+            fundModalGoal.id
+          ),
         })
         .select('id')
         .single();
@@ -249,18 +268,31 @@ export function SavingsGoalsView({
       if (txError) throw txError;
       insertedTxId = insertedTx?.id ?? null;
 
-      const nextAmount = Number(fundModalGoal.current_amount) + fundAmount;
-      const { error: goalError } = await supabase
+      const nextAmount = Number(currentGoal.current_amount) + fundAmount;
+      const { data: updatedGoal, error: goalError } = await supabase
         .from('savings_goals')
         .update({ current_amount: nextAmount })
         .eq('id', fundModalGoal.id)
-        .eq('user_id', userId);
+        .eq('user_id', userId)
+        .select('id')
+        .maybeSingle();
 
-      if (goalError) {
+      if (goalError || !updatedGoal) {
         if (insertedTxId) {
-          await supabase.from('transactions').delete().eq('id', insertedTxId).eq('user_id', userId);
+          const { data: rolledBackTransaction, error: rollbackError } = await supabase
+            .from('transactions')
+            .delete()
+            .eq('id', insertedTxId)
+            .eq('user_id', userId)
+            .select('id')
+            .maybeSingle();
+          if (rollbackError || !rolledBackTransaction) {
+            throw new Error(
+              `${goalError?.message ?? 'Target tabungan tidak ditemukan.'} Setoran transaksi juga gagal dibatalkan: ${rollbackError?.message ?? 'Transaksi tidak ditemukan.'}`
+            );
+          }
         }
-        throw goalError;
+        throw goalError ?? new Error('Target tabungan tidak ditemukan.');
       }
 
       onToast(
@@ -280,14 +312,50 @@ export function SavingsGoalsView({
   const totalTarget = savingsGoals.reduce((sum, g) => sum + Number(g.target_amount), 0);
   const totalSaved = savingsGoals.reduce((sum, g) => sum + Number(g.current_amount), 0);
   const selectedFundAccount = accounts.find((a) => a.id === fundAccountId);
+  const unfinishedGoals = savingsGoals.filter(
+    (goal) => Number(goal.current_amount) < Number(goal.target_amount)
+  );
+  const simulationGoal =
+    unfinishedGoals.find((goal) => goal.id === simulationGoalId) ?? unfinishedGoals[0];
+  const simulationRemaining = simulationGoal
+    ? Math.max(
+        0,
+        Number(simulationGoal.target_amount) - Number(simulationGoal.current_amount)
+      )
+    : 0;
+  const simulationMaxAmount = Math.max(
+    100_000,
+    Math.min(10_000_000, Math.ceil(simulationRemaining / 100_000) * 100_000)
+  );
+  const effectiveSimulationAmount = Math.min(simulationMonthlyAmount, simulationMaxAmount);
+  const simulationMonths =
+    simulationGoal && effectiveSimulationAmount > 0
+      ? Math.ceil(simulationRemaining / effectiveSimulationAmount)
+      : null;
+  const simulationDate = simulationMonths
+    ? (() => {
+        const today = new Date();
+        const targetMonth = today.getMonth() + simulationMonths;
+        const lastDay = new Date(today.getFullYear(), targetMonth + 1, 0).getDate();
+        const estimatedDate = new Date(
+          today.getFullYear(),
+          targetMonth,
+          Math.min(today.getDate(), lastDay)
+        );
+        const year = estimatedDate.getFullYear();
+        const month = String(estimatedDate.getMonth() + 1).padStart(2, '0');
+        const day = String(estimatedDate.getDate()).padStart(2, '0');
+        return formatDateIndo(`${year}-${month}-${day}`);
+      })()
+    : null;
 
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-800">Target Tabungan</h1>
-          <p className="text-sm text-slate-500 mt-0.5">
+          <h1 className="text-2xl font-bold text-slate-100">Target Tabungan</h1>
+          <p className="text-sm text-slate-400 mt-0.5">
             Rencanakan impian finansial Anda dan pantau estimasi setoran bulanan.
           </p>
         </div>
@@ -304,26 +372,100 @@ export function SavingsGoalsView({
 
       {/* Summary Banner */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
-          <p className="text-xs font-medium text-slate-500">Total Terkumpul</p>
-          <p className="text-2xl font-bold text-emerald-600 mt-1">{formatRupiah(totalSaved)}</p>
+        <div className="bg-slate-800 border border-slate-700 rounded-2xl p-5 shadow-sm">
+          <p className="text-xs font-medium text-slate-400">Total Terkumpul</p>
+          <p className="text-2xl font-bold text-emerald-400 mt-1">{formatRupiah(totalSaved)}</p>
         </div>
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
-          <p className="text-xs font-medium text-slate-500">Total Target</p>
-          <p className="text-2xl font-bold text-slate-800 mt-1">{formatRupiah(totalTarget)}</p>
+        <div className="bg-slate-800 border border-slate-700 rounded-2xl p-5 shadow-sm">
+          <p className="text-xs font-medium text-slate-400">Total Target</p>
+          <p className="text-2xl font-bold text-slate-100 mt-1">{formatRupiah(totalTarget)}</p>
         </div>
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
-          <p className="text-xs font-medium text-slate-500">Jumlah Target Aktif</p>
-          <p className="text-2xl font-bold text-slate-800 mt-1">{savingsGoals.length} Target</p>
+        <div className="bg-slate-800 border border-slate-700 rounded-2xl p-5 shadow-sm">
+          <p className="text-xs font-medium text-slate-400">Jumlah Target Aktif</p>
+          <p className="text-2xl font-bold text-slate-100 mt-1">{savingsGoals.length} Target</p>
         </div>
       </div>
 
+      <section className="rounded-2xl border border-slate-700 bg-slate-800 p-5 shadow-sm sm:p-6">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <h2 className="text-base font-bold text-slate-100">Simulasi Setoran Bulanan</h2>
+            <p className="mt-1 text-xs text-slate-400">
+              Perkiraan mengasumsikan setoran tetap setiap bulan mulai sekarang.
+            </p>
+          </div>
+          {unfinishedGoals.length > 0 && (
+            <select
+              value={simulationGoal?.id ?? ''}
+              onChange={(event) => setSimulationGoalId(event.target.value)}
+              aria-label="Pilih target untuk simulasi tabungan"
+              className="w-full rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none sm:max-w-xs"
+            >
+              {unfinishedGoals.map((goal) => (
+                <option key={goal.id} value={goal.id}>
+                  {goal.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+        {simulationGoal ? (
+          <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(220px,0.65fr)] lg:items-center">
+            <div>
+              <div className="mb-2 flex items-center justify-between gap-3 text-xs">
+                <span className="font-medium text-slate-300">
+                  Setoran untuk <strong className="text-slate-100">{simulationGoal.name}</strong>
+                </span>
+                <span className="shrink-0 font-bold tabular-nums text-emerald-300">
+                  {formatRupiah(effectiveSimulationAmount)} / bulan
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={simulationMaxAmount}
+                step={10_000}
+                value={effectiveSimulationAmount}
+                onChange={(event) => setSimulationMonthlyAmount(Number(event.target.value))}
+                aria-label="Jumlah simulasi setoran bulanan"
+                className="h-2 w-full cursor-pointer accent-emerald-400"
+              />
+              <div className="mt-1 flex justify-between text-[10px] text-slate-400">
+                <span>Rp 0</span>
+                <span>{formatRupiah(simulationMaxAmount)}</span>
+              </div>
+            </div>
+            <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-4">
+              <p className="text-xs font-medium text-slate-300">
+                Jika menabung {formatRupiah(effectiveSimulationAmount)} per bulan
+              </p>
+              <p className="mt-1 text-sm font-bold text-emerald-300">
+                {effectiveSimulationAmount === 0
+                  ? 'Belum ada tanggal estimasi'
+                  : `Estimasi tercapai ${simulationDate}`}
+              </p>
+              {simulationMonths !== null && (
+                <p className="mt-1 text-[11px] text-slate-400">
+                  Sekitar {simulationMonths} bulan lagi · sisa {formatRupiah(simulationRemaining)}
+                </p>
+              )}
+            </div>
+          </div>
+        ) : (
+          <p className="mt-4 rounded-xl border border-slate-700 bg-slate-900/60 p-4 text-sm text-slate-400">
+            {savingsGoals.length > 0
+              ? 'Semua target tabungan telah tercapai.'
+              : 'Buat target tabungan untuk mulai mencoba simulasi setoran.'}
+          </p>
+        )}
+      </section>
+
       {/* Goals Grid */}
       {savingsGoals.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center">
+        <div className="bg-slate-800 border border-slate-700 rounded-2xl p-10 text-center">
           <Target className="w-10 h-10 text-slate-300 mx-auto mb-3" />
-          <p className="font-semibold text-slate-700">Belum ada target tabungan</p>
-          <p className="text-sm text-slate-500 mt-1">
+          <p className="font-semibold text-slate-300">Belum ada target tabungan</p>
+          <p className="text-sm text-slate-400 mt-1">
             Buat target seperti Dana Darurat, Liburan, atau DP Rumah untuk mulai menabung.
           </p>
         </div>
@@ -334,7 +476,7 @@ export function SavingsGoalsView({
             return (
               <div
                 key={goal.id}
-                className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-sm flex flex-col justify-between gap-4"
+                className="bg-slate-800 border border-slate-700 rounded-2xl p-5 sm:p-6 shadow-sm flex flex-col justify-between gap-4"
               >
                 <div>
                   <div className="flex items-start justify-between gap-3">
@@ -342,8 +484,8 @@ export function SavingsGoalsView({
                       <div
                         className={`p-2.5 rounded-xl shrink-0 ${
                           est.isCompleted
-                            ? 'bg-emerald-100 text-emerald-700'
-                            : 'bg-blue-50 text-blue-600'
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : 'bg-sky-500/10 text-sky-400'
                         }`}
                       >
                         {est.isCompleted ? (
@@ -353,8 +495,8 @@ export function SavingsGoalsView({
                         )}
                       </div>
                       <div className="min-w-0">
-                        <h3 className="font-bold text-lg text-slate-800 truncate">{goal.name}</h3>
-                        <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
+                        <h3 className="font-bold text-lg text-slate-100 truncate">{goal.name}</h3>
+                        <p className="text-xs text-slate-400 flex items-center gap-1 mt-0.5">
                           <Calendar className="w-3.5 h-3.5" />
                           Target: {goal.deadline ? formatDateIndo(goal.deadline) : 'Belum ditentukan'}
                         </p>
@@ -364,10 +506,10 @@ export function SavingsGoalsView({
                     <span
                       className={`text-xs font-bold px-2.5 py-1 rounded-full shrink-0 ${
                         est.isCompleted
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/30'
                           : est.isOverdue
-                            ? 'bg-red-50 text-red-700 border border-red-200'
-                            : 'bg-blue-50 text-blue-700 border border-blue-200'
+                            ? 'bg-rose-500/10 text-rose-300 border border-rose-500/30'
+                            : 'bg-sky-500/10 text-sky-300 border border-sky-500/30'
                       }`}
                     >
                       {est.percent.toFixed(1)}%
@@ -377,14 +519,14 @@ export function SavingsGoalsView({
                   {/* Progress Bar */}
                   <div className="mt-4 space-y-2">
                     <div className="flex items-baseline justify-between">
-                      <span className="text-xl font-bold text-slate-900">
+                      <span className="text-xl font-bold text-slate-100">
                         {formatRupiah(Number(goal.current_amount))}
                       </span>
-                      <span className="text-xs text-slate-500">
+                      <span className="text-xs text-slate-400">
                         dari {formatRupiah(Number(goal.target_amount))}
                       </span>
                     </div>
-                    <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
+                    <div className="w-full h-3 bg-slate-700 rounded-full overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-all duration-300 ${
                           est.isCompleted ? 'bg-emerald-500' : 'bg-blue-600'
@@ -395,25 +537,25 @@ export function SavingsGoalsView({
                   </div>
 
                   {/* Monthly Deposit Estimate */}
-                  <div className="mt-4 p-3.5 rounded-xl bg-slate-50 border border-slate-100">
+                  <div className="mt-4 p-3.5 rounded-xl bg-slate-900 border border-slate-700">
                     {est.isCompleted ? (
-                      <p className="text-xs font-semibold text-emerald-700">
+                      <p className="text-xs font-semibold text-emerald-300">
                         Target tabungan telah tercapai!
                       </p>
                     ) : est.isOverdue ? (
-                      <p className="text-xs text-red-600 font-medium">
+                      <p className="text-xs text-rose-400 font-medium">
                         Tenggat waktu sudah lewat. Sisa dana yang dibutuhkan:{' '}
                         <strong>{formatRupiah(est.remaining)}</strong>
                       </p>
                     ) : (
                       est.monthsLeft === null ? (
-                        <p className="text-xs text-slate-600">Tenggat waktu belum ditentukan.</p>
+                        <p className="text-xs text-slate-400">Tenggat waktu belum ditentukan.</p>
                       ) : (
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                          <span className="text-xs text-slate-600">
+                          <span className="text-xs text-slate-400">
                             Estimasi setoran ({est.monthsLeft} bulan lagi):
                           </span>
-                          <span className="text-sm font-bold text-slate-800">
+                          <span className="text-sm font-bold text-slate-100">
                             {formatRupiah(est.monthlyNeeded)} / bulan
                           </span>
                         </div>
@@ -423,7 +565,7 @@ export function SavingsGoalsView({
                 </div>
 
                 {/* Actions */}
-                <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100">
+                <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-700">
                   <button
                     type="button"
                     disabled={accounts.length === 0}
@@ -438,7 +580,7 @@ export function SavingsGoalsView({
                     <button
                       type="button"
                       onClick={() => openEditGoal(goal)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-400 hover:text-emerald-300 hover:bg-emerald-500/10 rounded-lg transition cursor-pointer"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                       Edit
@@ -447,7 +589,7 @@ export function SavingsGoalsView({
                       type="button"
                       disabled={deletingGoalId === goal.id}
                       onClick={() => setGoalToDelete(goal)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded-lg transition disabled:opacity-50 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-400 hover:bg-rose-500/10 rounded-lg transition disabled:opacity-50 cursor-pointer"
                     >
                       {deletingGoalId === goal.id ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -467,15 +609,15 @@ export function SavingsGoalsView({
       {/* Goal CRUD Modal */}
       {goalModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md border border-slate-200 overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="font-bold text-lg text-slate-800">
+          <div className="bg-slate-800 rounded-2xl shadow-xl w-full max-w-md border border-slate-700 overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-700 flex items-center justify-between">
+              <h3 className="font-bold text-lg text-slate-100">
                 {editingGoal ? 'Edit Target Tabungan' : 'Buat Target Tabungan'}
               </h3>
               <button
                 type="button"
                 onClick={() => setGoalModalOpen(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+                className="p-1.5 text-slate-400 hover:text-slate-200 rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -483,7 +625,7 @@ export function SavingsGoalsView({
 
             <form onSubmit={handleSaveGoal} className="p-6 space-y-4">
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                <label className="block text-sm font-medium text-slate-300 mb-1.5">
                   Nama Target
                 </label>
                 <input
@@ -492,26 +634,26 @@ export function SavingsGoalsView({
                   value={goalName}
                   onChange={(e) => setGoalName(e.target.value)}
                   placeholder="Contoh: Dana Darurat, Laptop Baru"
-                  className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  className="w-full px-3.5 py-2.5 border border-slate-600 rounded-xl text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                <label className="block text-sm font-medium text-slate-300 mb-1.5">
                   Target Nominal (Rupiah)
                 </label>
                 <RupiahInput value={targetAmount} onChange={setTargetAmount} required />
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                <label className="block text-sm font-medium text-slate-300 mb-1.5">
                   Dana Awal Terkumpul (Opsional)
                 </label>
                 <RupiahInput value={currentAmount} onChange={setCurrentAmount} />
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                <label className="block text-sm font-medium text-slate-300 mb-1.5">
                   Tenggat Waktu (Deadline)
                 </label>
                 <CustomDatePicker
@@ -526,7 +668,7 @@ export function SavingsGoalsView({
                 <button
                   type="button"
                   onClick={() => setGoalModalOpen(false)}
-                  className="px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl transition cursor-pointer"
+                  className="px-4 py-2.5 text-sm font-medium text-slate-400 hover:bg-slate-700 rounded-xl transition cursor-pointer"
                 >
                   Batal
                 </button>
@@ -547,37 +689,37 @@ export function SavingsGoalsView({
       {/* Add Fund Modal */}
       {fundModalGoal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md border border-slate-200 overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="font-bold text-lg text-slate-800">Tambah Dana Tabungan</h3>
+          <div className="bg-slate-800 rounded-2xl shadow-xl w-full max-w-md border border-slate-700 overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-700 flex items-center justify-between">
+              <h3 className="font-bold text-lg text-slate-100">Tambah Dana Tabungan</h3>
               <button
                 type="button"
                 onClick={() => setFundModalGoal(null)}
-                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+                className="p-1.5 text-slate-400 hover:text-slate-200 rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <form onSubmit={handleAddFund} className="p-6 space-y-4">
-              <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl">
-                <p className="text-xs text-emerald-700 font-medium">Target Tujuan</p>
-                <p className="font-bold text-emerald-900">{fundModalGoal.name}</p>
-                <p className="text-xs text-emerald-700 mt-0.5">
+              <div className="p-3.5 bg-emerald-500/10 border border-emerald-500/30 rounded-xl">
+                <p className="text-xs text-emerald-300 font-medium">Target Tujuan</p>
+                <p className="font-bold text-emerald-300">{fundModalGoal.name}</p>
+                <p className="text-xs text-emerald-300 mt-0.5">
                   Terkumpul {formatRupiah(Number(fundModalGoal.current_amount))} dari{' '}
                   {formatRupiah(Number(fundModalGoal.target_amount))}
                 </p>
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                <label className="block text-sm font-medium text-slate-300 mb-1.5">
                   Ambil dari Dompet
                 </label>
                 <select
                   required
                   value={fundAccountId}
                   onChange={(e) => setFundAccountId(e.target.value)}
-                  className="w-full px-3.5 py-2.5 pr-9 border border-slate-300 rounded-xl text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  className="w-full px-3.5 py-2.5 pr-9 border border-slate-600 rounded-xl text-slate-100 bg-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 >
                   {accounts.map((acc) => (
                     <option key={acc.id} value={acc.id}>
@@ -588,32 +730,20 @@ export function SavingsGoalsView({
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                <label className="block text-sm font-medium text-slate-300 mb-1.5">
                   Nominal Setoran (Rupiah)
                 </label>
                 <RupiahInput value={fundAmount} onChange={setFundAmount} required autoFocus />
                 {selectedFundAccount && fundAmount > Number(selectedFundAccount.balance) && (
-                  <p className="text-xs text-amber-600 font-medium mt-1">
+                  <p className="text-xs text-amber-400 font-medium mt-1">
                     Perhatian: Nominal melebihi saldo dompet {selectedFundAccount.name} saat ini.
                   </p>
-                )}
-                {goalToDelete && (
-                  <ConfirmDialog
-                    title="Hapus Target Tabungan"
-                    message={`Hapus target tabungan "${goalToDelete.name}"?`}
-                    isBusy={deletingGoalId === goalToDelete.id}
-                    onCancel={() => setGoalToDelete(null)}
-                    onConfirm={async () => {
-                      await handleDeleteGoal(goalToDelete);
-                      setGoalToDelete(null);
-                    }}
-                  />
                 )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                  <label className="block text-sm font-medium text-slate-300 mb-1.5">
                     Tanggal
                   </label>
                   <CustomDatePicker
@@ -624,19 +754,19 @@ export function SavingsGoalsView({
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                  <label className="block text-sm font-medium text-slate-300 mb-1.5">
                     Catatan
                   </label>
                   <input
                     type="text"
                     value={fundNote}
                     onChange={(e) => setFundNote(e.target.value)}
-                    className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    className="w-full px-3.5 py-2.5 border border-slate-600 rounded-xl text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
               </div>
 
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-400">
                 Setoran ini akan dicatat sebagai transaksi pengeluaran dari dompet terpilih sehingga saldo dompet otomatis terpotong.
               </p>
 
@@ -644,7 +774,7 @@ export function SavingsGoalsView({
                 <button
                   type="button"
                   onClick={() => setFundModalGoal(null)}
-                  className="px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl transition cursor-pointer"
+                  className="px-4 py-2.5 text-sm font-medium text-slate-400 hover:bg-slate-700 rounded-xl transition cursor-pointer"
                 >
                   Batal
                 </button>
@@ -660,6 +790,18 @@ export function SavingsGoalsView({
             </form>
           </div>
         </div>
+      )}
+      {goalToDelete && (
+        <ConfirmDialog
+          title="Hapus Target Tabungan"
+          message={`Hapus target tabungan "${goalToDelete.name}"?`}
+          isBusy={deletingGoalId === goalToDelete.id}
+          onCancel={() => setGoalToDelete(null)}
+          onConfirm={async () => {
+            await handleDeleteGoal(goalToDelete);
+            setGoalToDelete(null);
+          }}
+        />
       )}
     </div>
   );

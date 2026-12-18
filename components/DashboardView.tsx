@@ -1,12 +1,10 @@
 'use client';
 
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useMemo, useState, type CSSProperties } from 'react';
 import {
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
-  CalendarDays,
-  Check,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -24,6 +22,7 @@ import {
 } from 'lucide-react';
 import {
   formatCompactIDR,
+  formatCycleRangeLabel,
   exportTransactionsToCsv,
   formatDateIndo,
   formatMonthLabel,
@@ -35,12 +34,12 @@ import {
 } from '@/lib/format';
 import { renderCategoryIcon } from '@/lib/categoryIcons';
 import { AnimatedNumber } from './AnimatedNumber';
-import { getUserStorageItem, getUserStorageKey } from '@/lib/userStorage';
 import { FEATURE_NAV_ITEMS, type MobileMenuId } from '@/lib/navigation';
 import {
+  classifyCategoryPillar,
+  getSavingsGoalDisplayNote,
   type BudgetIncomeSource,
   type BudgetRolloverAction,
-  type BudgetCycleRange,
   type BudgetCycleStartDay,
   getBudgetBaseBudget,
   getBudgetCycleIncome,
@@ -51,15 +50,13 @@ import {
   getEligibleBudgetExpenseUsed,
   getEndOfMonthSalaryIncome,
   getNetBudgetUsed,
-  isAccountIncludedInBudget,
+  isSavingsContribution,
   isTransferTransaction,
-  parseManualBudgetOverrides,
   shiftMonth,
 } from '@/lib/transactionUtils';
 import type { Account, Budget, BudgetPillar, Category, NavTab, SavingsGoal, Transaction } from '@/types/finance';
 
 interface DashboardViewProps {
-  userId: string;
   userEmail: string;
   accounts: Account[];
   categories: Category[];
@@ -67,6 +64,9 @@ interface DashboardViewProps {
   budgets: Budget[];
   savingsGoals: SavingsGoal[];
   cycleStartDay: BudgetCycleStartDay;
+  budgetIncomeSource: BudgetIncomeSource;
+  manualBudgetOverrides: Record<string, number>;
+  budgetRolloverActions: Record<string, Exclude<BudgetRolloverAction, null>>;
   onAddTransaction: (presetDate?: string) => void;
   onNavigate: (tab: NavTab) => void;
   mobileGridMenus: MobileMenuId[];
@@ -78,38 +78,6 @@ interface DashboardViewProps {
 
 type StaggerStyle = CSSProperties & { '--stagger-index': number };
 
-const NEEDS_KEYWORDS = [
-  'makan',
-  'minum',
-  'transport',
-  'tagihan',
-  'utilitas',
-  'listrik',
-  'air',
-  'internet',
-  'pulsa',
-  'kesehatan',
-  'obat',
-  'rumah',
-  'sewa',
-  'kos',
-  'pendidikan',
-  'edukasi',
-  'sekolah',
-  'belanja harian',
-  'sembako',
-  'dapur',
-  'bensin',
-];
-const NEEDS_ICONS = new Set([
-  'utensils',
-  'car',
-  'zap',
-  'heart',
-  'home',
-  'graduation-cap',
-  'smartphone',
-]);
 const PILLAR_LABELS: Record<BudgetPillar, string> = {
   needs: 'KEBUTUHAN',
   wants: 'KEINGINAN',
@@ -129,19 +97,10 @@ const TRANSACTION_TYPE_META: Record<
   Transaction['type'],
   { label: string; color: string; icon: typeof ArrowDownLeft }
 > = {
-  income: { label: 'Pemasukan', color: 'text-emerald-700', icon: ArrowDownLeft },
-  expense: { label: 'Pengeluaran', color: 'text-rose-700', icon: ArrowUpRight },
-  transfer: { label: 'Pindah Pos', color: 'text-blue-700', icon: ArrowLeftRight },
+  income: { label: 'Pemasukan', color: 'text-emerald-300', icon: ArrowDownLeft },
+  expense: { label: 'Pengeluaran', color: 'text-rose-300', icon: ArrowUpRight },
+  transfer: { label: 'Pindah Pos', color: 'text-sky-300', icon: ArrowLeftRight },
 };
-
-function classifyHouseholdBucket(category?: Category): BudgetPillar {
-  if (category?.pillar) return category.pillar;
-  if (!category) return 'wants';
-  const lowerName = category.name.toLowerCase();
-  if (NEEDS_KEYWORDS.some((keyword) => lowerName.includes(keyword))) return 'needs';
-  if (category.icon && NEEDS_ICONS.has(category.icon)) return 'needs';
-  return 'wants';
-}
 
 function getGreeting(): string {
   const hour = new Date().getHours();
@@ -187,23 +146,7 @@ function formatLongDate(dateValue: string): string {
   }).format(new Date(year, month - 1, day));
 }
 
-function formatCycleRangeLabel(range: BudgetCycleRange): string {
-  const start = new Date(`${range.startDate}T00:00:00`);
-  const end = new Date(`${range.endDate}T00:00:00`);
-  const startLabel = new Intl.DateTimeFormat('id-ID', {
-    day: 'numeric',
-    month: 'short',
-  }).format(start);
-  const endLabel = new Intl.DateTimeFormat('id-ID', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  }).format(end);
-  return `${startLabel} – ${endLabel}`;
-}
-
 export function DashboardView({
-  userId,
   userEmail,
   accounts,
   categories,
@@ -211,6 +154,9 @@ export function DashboardView({
   budgets,
   savingsGoals,
   cycleStartDay,
+  budgetIncomeSource,
+  manualBudgetOverrides,
+  budgetRolloverActions,
   onAddTransaction,
   onNavigate,
   mobileGridMenus,
@@ -220,101 +166,15 @@ export function DashboardView({
   isRefreshing,
 }: DashboardViewProps) {
   const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthYear());
-  const [budgetIncomeSource, setBudgetIncomeSource] = useState<BudgetIncomeSource>('current');
-  const [manualBudgetOverrides, setManualBudgetOverrides] = useState<Record<string, number>>({});
-  const [rolloverAction, setRolloverAction] = useState<BudgetRolloverAction>(null);
   const [hideBalances, setHideBalances] = useState(false);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
-
-  useEffect(() => {
-    const readCycleSettings = () => {
-      try {
-        const savedIncomeSource = getUserStorageItem('budget_income_source', userId);
-        if (
-          savedIncomeSource !== null &&
-          savedIncomeSource !== 'current' &&
-          savedIncomeSource !== 'previous' &&
-          savedIncomeSource !== 'end_of_month_salary'
-        ) {
-          throw new Error('Sumber pemasukan anggaran tersimpan tidak valid.');
-        }
-
-        const incomeSource = (savedIncomeSource ?? 'current') as BudgetIncomeSource;
-        setBudgetIncomeSource(incomeSource);
-      } catch (error: unknown) {
-        const message =
-          error instanceof Error ? error.message : 'Gagal membaca pengaturan siklus anggaran.';
-        onToast('error', message);
-      }
-    };
-    const handleStorage = (event: StorageEvent) => {
-      if (
-        event.key === null ||
-        event.key === getUserStorageKey('budget_income_source', userId)
-      ) {
-        readCycleSettings();
-      }
-    };
-
-    readCycleSettings();
-    window.addEventListener('storage', handleStorage);
-    window.addEventListener('budget-cycle-settings-changed', readCycleSettings);
-    return () => {
-      window.removeEventListener('storage', handleStorage);
-      window.removeEventListener('budget-cycle-settings-changed', readCycleSettings);
-    };
-  }, [onToast, userId]);
 
   const todayStr = getTodayDate();
   const currentMonth = getCurrentMonthYear();
   const daysInSelectedMonth = getDaysInMonth(selectedMonth);
   const today = new Date();
   const activeCycleMonth = getCurrentBudgetCycleMonth(cycleStartDay, today);
-  const manualBudgetStorageKey = `monthly-budget-overrides:${userId}`;
-  const rolloverStorageKey = `budget_rollover_action_${activeCycleMonth}`;
-  useEffect(() => {
-    const readBudgetSettings = () => {
-      try {
-        const saved = window.localStorage.getItem(manualBudgetStorageKey);
-        setManualBudgetOverrides(parseManualBudgetOverrides(saved));
-      } catch (error: unknown) {
-        const message =
-          error instanceof Error ? error.message : 'Gagal membaca budget manual tersimpan.';
-        onToast('error', message);
-        setManualBudgetOverrides({});
-      }
-
-      try {
-        const saved = getUserStorageItem(rolloverStorageKey, userId);
-        if (saved !== null && saved !== 'rollover' && saved !== 'saved' && saved !== 'ignored') {
-          throw new Error('Pilihan sisa budget siklus lalu tersimpan tidak valid.');
-        }
-        setRolloverAction((saved as BudgetRolloverAction | null) ?? null);
-      } catch (error: unknown) {
-        const message =
-          error instanceof Error ? error.message : 'Gagal membaca alokasi sisa budget.';
-        onToast('error', message);
-        setRolloverAction(null);
-      }
-    };
-    const handleStorage = (event: StorageEvent) => {
-      if (
-        event.key === null ||
-        event.key === manualBudgetStorageKey ||
-        event.key === getUserStorageKey(rolloverStorageKey, userId)
-      ) {
-        readBudgetSettings();
-      }
-    };
-
-    readBudgetSettings();
-    window.addEventListener('storage', handleStorage);
-    window.addEventListener('budget-cycle-settings-changed', readBudgetSettings);
-    return () => {
-      window.removeEventListener('storage', handleStorage);
-      window.removeEventListener('budget-cycle-settings-changed', readBudgetSettings);
-    };
-  }, [activeCycleMonth, manualBudgetStorageKey, onToast, rolloverStorageKey, userId]);
+  const rolloverAction = budgetRolloverActions[activeCycleMonth] ?? null;
   const cycleRange = useMemo(
     () => getBudgetCycleRange(activeCycleMonth, cycleStartDay),
     [activeCycleMonth, cycleStartDay]
@@ -410,22 +270,12 @@ export function DashboardView({
 
     for (const transaction of cycleTransactions) {
       const amount = Number(transaction.amount);
+      const category = transaction.category_id
+        ? categoryById.get(transaction.category_id)
+        : undefined;
+      const isSavings = isSavingsContribution(transaction, category?.pillar);
       if (isTransferTransaction(transaction)) {
-        const isDailyToNonDailyTransfer =
-          transaction.type === 'transfer' &&
-          isAccountIncludedInBudget(accountById.get(transaction.account_id)) &&
-          !isAccountIncludedInBudget(
-            transaction.to_account_id
-              ? accountById.get(transaction.to_account_id)
-              : undefined
-          );
-        if (
-          transaction.type === 'transfer' &&
-          !isDailyToNonDailyTransfer &&
-          /^(tabungan:|setoran tabungan:)/i.test(transaction.note?.trim() ?? '')
-        ) {
-          savingsActual += amount;
-        }
+        if (isSavings) savingsActual += amount;
         continue;
       }
       if (transaction.type === 'income') {
@@ -435,16 +285,10 @@ export function DashboardView({
       if (transaction.type !== 'expense') continue;
 
       expense += amount;
-      const category = transaction.category_id
-        ? categoryById.get(transaction.category_id)
-        : undefined;
-      if (
-        !transaction.category_id &&
-        /tabungan|saving/i.test(transaction.note ?? '')
-      ) {
+      if (isSavings) {
         savingsActual += amount;
       } else {
-        const pillar = classifyHouseholdBucket(category);
+        const pillar = classifyCategoryPillar(category);
         if (pillar === 'needs') needsExpense += amount;
         else if (pillar === 'savings') savingsActual += amount;
         else wantsExpense += amount;
@@ -452,7 +296,7 @@ export function DashboardView({
     }
 
     return { income, expense, needsExpense, wantsExpense, savingsActual };
-  }, [cycleTransactions, categoryById, accountById]);
+  }, [cycleTransactions, categoryById]);
 
   const automaticBudgetIncome = getBudgetIncomeForSource(
     budgetIncomeSource,
@@ -501,10 +345,10 @@ export function DashboardView({
         ? 'bg-amber-400'
         : 'bg-emerald-400';
 
-  const pillarProgress = useMemo(() => {
+  const pillarProgress = (() => {
     const allocated: Record<BudgetPillar, number> = { needs: 0, wants: 0, savings: 0 };
     for (const budget of monthBudgets) {
-      const pillar = classifyHouseholdBucket(categoryById.get(budget.category_id));
+      const pillar = classifyCategoryPillar(categoryById.get(budget.category_id));
       allocated[pillar] += Number(budget.amount ?? 0);
     }
 
@@ -545,7 +389,7 @@ export function DashboardView({
         progressColor: getPillarProgressColor(pillar, percent),
       };
     });
-  }, [monthBudgets, categoryById, monthlyMetrics, automaticBudgetIncome]);
+  })();
 
   const averageMonthlyNeedsExpense = useMemo(() => {
     const totalsByMonth = new Map<string, number>();
@@ -554,7 +398,7 @@ export function DashboardView({
       const category = transaction.category_id
         ? categoryById.get(transaction.category_id)
         : undefined;
-      if (classifyHouseholdBucket(category) !== 'needs') continue;
+      if (classifyCategoryPillar(category) !== 'needs') continue;
       const month = transaction.date.slice(0, 7);
       totalsByMonth.set(
         month,
@@ -573,11 +417,11 @@ export function DashboardView({
   const emergencyRunway =
     runwayExpenseBase > 0 ? totalWalletBalance / runwayExpenseBase : 0;
   const emergencyRunwayColor =
-    emergencyRunway >= 3 ? 'text-emerald-700' : 'text-amber-700';
+    emergencyRunway >= 3 ? 'text-emerald-300' : 'text-amber-300';
   const emergencyRunwayBadge =
     emergencyRunway >= 3
-      ? 'bg-emerald-50 text-emerald-700'
-      : 'bg-amber-50 text-amber-700';
+      ? 'bg-emerald-500/10 text-emerald-300'
+      : 'bg-amber-500/10 text-amber-300';
 
   const topExpenseCategories = useMemo(() => {
     const totals = new Map<string, number>();
@@ -590,7 +434,7 @@ export function DashboardView({
     return Array.from(totals.entries())
       .map(([categoryId, amount]) => {
         const category = categoryId === '__uncategorized__' ? undefined : categoryById.get(categoryId);
-        const pillar = classifyHouseholdBucket(category);
+        const pillar = classifyCategoryPillar(category);
         return {
           id: categoryId,
           name: category?.name ?? 'Tanpa Kategori',
@@ -695,13 +539,14 @@ export function DashboardView({
         ? `${accountName} → ${destinationAccountName}`
         : accountName;
     const categoryDescription = categoryName ?? (isTransfer ? 'Pindah Pos' : 'Tanpa kategori');
+    const transactionNote = getSavingsGoalDisplayNote(transaction.note);
 
     return {
       note:
         isTransfer &&
-        (!transaction.note?.trim() || transaction.note.trim().toLowerCase().startsWith('[transfer'))
+        (!transactionNote || transactionNote.toLowerCase().startsWith('[transfer'))
           ? 'Pindah Pos'
-          : transaction.note?.trim() || categoryDescription,
+          : transactionNote || categoryDescription,
       accountDescription,
       categoryDescription,
     };
@@ -718,7 +563,15 @@ export function DashboardView({
       onToast('error', `Tidak ada transaksi pada bulan ${formatMonthLabel(selectedMonth)} untuk diekspor.`);
       return;
     }
-    exportTransactionsToCsv(monthTransactions, accounts, categories, selectedMonth);
+    exportTransactionsToCsv(
+      monthTransactions.map((transaction) => ({
+        ...transaction,
+        note: getSavingsGoalDisplayNote(transaction.note),
+      })),
+      accounts,
+      categories,
+      selectedMonth
+    );
     onToast('success', `CSV transaksi bulan ${formatMonthLabel(selectedMonth)} berhasil diunduh.`);
   };
 
@@ -726,10 +579,10 @@ export function DashboardView({
     <div className="space-y-5">
       <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-slate-800">
+          <h1 className="text-2xl font-bold text-slate-100">
             {getGreeting()}, {displayName}!
           </h1>
-          <p className="mt-1 text-sm text-slate-500">
+          <p className="mt-1 text-sm text-slate-400">
             Semangat mengatur keuanganmu hari ini ya!
           </p>
         </div>
@@ -740,16 +593,16 @@ export function DashboardView({
             title="Segarkan data"
             onClick={() => void onRefresh()}
             disabled={isRefreshing}
-            className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white p-2.5 text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex items-center justify-center rounded-xl border border-slate-600 bg-slate-800 p-2.5 text-slate-400 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
           </button>
           <button
             type="button"
             onClick={handleExportCsv}
-            className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-600 bg-slate-800 px-3.5 py-2.5 text-sm font-semibold text-slate-300 transition hover:bg-slate-700"
           >
-            <Download className="h-4 w-4 text-emerald-600" />
+            <Download className="h-4 w-4 text-emerald-400" />
             Ekspor CSV
           </button>
           <button
@@ -838,7 +691,7 @@ export function DashboardView({
               </p>
               <p className="mt-1 text-[11px] text-slate-400">{cycleRangeLabel}</p>
             </div>
-            <div className="min-w-0 rounded-xl border border-rose-300/20 bg-rose-300/10 p-4">
+            <div className="min-w-0 rounded-xl border border-rose-500/20 bg-rose-500/10 p-4">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-rose-200">
                   Pengeluaran
@@ -899,16 +752,16 @@ export function DashboardView({
       </section>
 
       <section
-        className="animate-stagger rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6"
+        className="animate-stagger rounded-2xl border border-slate-700 bg-slate-800 p-5 shadow-sm sm:p-6"
         style={{ '--stagger-index': 2 } as StaggerStyle}
       >
         <div className="grid gap-5 md:grid-cols-[145px_minmax(0,1fr)] md:gap-6">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-4 md:flex-col md:items-start md:justify-center md:border-b-0 md:border-r md:pb-0 md:pr-5">
+          <div className="flex items-center justify-between border-b border-slate-700 pb-4 md:flex-col md:items-start md:justify-center md:border-b-0 md:border-r md:pb-0 md:pr-5">
             <div>
               <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                 HARI KE-
               </p>
-              <p className="mt-1 text-3xl font-extrabold text-slate-900">
+              <p className="mt-1 text-3xl font-extrabold text-slate-100">
                 {dayInPeriod}
                 <span className="text-base font-semibold text-slate-400">
                   {' '}/ {daysInPeriod}
@@ -920,15 +773,15 @@ export function DashboardView({
           <div className="min-w-0">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-slate-800">Progres Pengeluaran</h2>
-                <p className="mt-0.5 text-xs text-slate-500">
+                <h2 className="text-base font-bold text-slate-100">Progres Pengeluaran</h2>
+                <p className="mt-0.5 text-xs text-slate-400">
                   Batas pilar dan realisasi · {cycleRangeLabel}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => onNavigate('budgets')}
-                className="rounded-lg px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                className="rounded-lg px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/10"
               >
                 Atur Anggaran
               </button>
@@ -938,17 +791,17 @@ export function DashboardView({
               {pillarProgress.map((pillar) => (
                 <div key={pillar.id} className="space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
-                    <span className="font-bold tracking-wide text-slate-700">{pillar.label}</span>
+                    <span className="font-bold tracking-wide text-slate-300">{pillar.label}</span>
                     <div className="flex items-center gap-2">
-                      <span className="font-bold text-slate-800">
+                      <span className="font-bold text-slate-100">
                         {pillar.percent.toFixed(0)}%
                       </span>
-                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                      <span className="rounded-full bg-slate-700 px-2 py-0.5 text-[10px] font-medium text-slate-400">
                         {pillar.status}
                       </span>
                     </div>
                   </div>
-                  <div className="h-2 overflow-hidden rounded-full bg-slate-100">
+                  <div className="h-2 overflow-hidden rounded-full bg-slate-700">
                     <div
                       className={`h-full rounded-full transition-all duration-500 ease-out ${pillar.progressColor}`}
                       style={{ width: `${Math.min(100, Math.max(0, pillar.percent))}%` }}
@@ -963,39 +816,39 @@ export function DashboardView({
 
       <section className="grid gap-4 sm:grid-cols-2">
         <article
-          className="animate-stagger rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6"
+          className="animate-stagger rounded-2xl border border-slate-700 bg-slate-800 p-5 shadow-sm sm:p-6"
           style={{ '--stagger-index': 3 } as StaggerStyle}
         >
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400">
             <PieChart className="h-4 w-4 text-amber-500" />
             Realisasi Anggaran
           </div>
-          <p className="mt-3 text-3xl font-extrabold text-slate-900">
+          <p className="mt-3 text-3xl font-extrabold text-slate-100">
             {budgetUsePercent.toFixed(0)}%
-            <span className="ml-2 text-sm font-semibold text-slate-500">terpakai</span>
+            <span className="ml-2 text-sm font-semibold text-slate-400">terpakai</span>
           </p>
-          <p className="mt-2 text-sm font-semibold text-slate-700">
+          <p className="mt-2 text-sm font-semibold text-slate-300">
             Terpakai bersih {formatRupiah(dailyBudgetUsed)} dari {formatRupiah(monthlyBudget)}
           </p>
-          <p className={`mt-1 text-xs font-semibold ${budgetRemaining < 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+          <p className={`mt-1 text-xs font-semibold ${budgetRemaining < 0 ? 'text-rose-400' : 'text-emerald-300'}`}>
             Sisa {formatRupiah(budgetRemaining)}
           </p>
-          <div className="mt-4 h-2 overflow-hidden rounded-full bg-slate-100">
+          <div className="mt-4 h-2 overflow-hidden rounded-full bg-slate-700">
             <div
               className={`h-full rounded-full transition-all duration-500 ease-out ${budgetProgressColor}`}
               style={{ width: `${Math.min(100, budgetUsePercent)}%` }}
             />
           </div>
-          <p className="mt-2 text-xs text-slate-500">{cycleRangeLabel}</p>
+          <p className="mt-2 text-xs text-slate-400">{cycleRangeLabel}</p>
         </article>
 
         <article
-          className="animate-stagger rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6"
+          className="animate-stagger rounded-2xl border border-slate-700 bg-slate-800 p-5 shadow-sm sm:p-6"
           style={{ '--stagger-index': 4 } as StaggerStyle}
         >
           <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500">
-              <ShieldCheck className="h-4 w-4 text-emerald-600" />
+            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400">
+              <ShieldCheck className="h-4 w-4 text-emerald-400" />
               Runway Dana Darurat
             </div>
             <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${emergencyRunwayBadge}`}>
@@ -1004,9 +857,9 @@ export function DashboardView({
           </div>
           <p className={`mt-3 text-3xl font-extrabold ${emergencyRunwayColor}`}>
             {emergencyRunway.toFixed(1)}
-            <span className="ml-2 text-sm font-semibold text-slate-500">Bulan</span>
+            <span className="ml-2 text-sm font-semibold text-slate-400">Bulan</span>
           </p>
-          <p className="mt-2 text-xs text-slate-500">
+          <p className="mt-2 text-xs text-slate-400">
             Berdasarkan saldo dompet dan{' '}
             {monthlyMetrics.needsExpense > 0 ? 'pengeluaran kebutuhan siklus ini' : 'rata-rata pengeluaran kebutuhan'}.
           </p>
@@ -1014,17 +867,17 @@ export function DashboardView({
       </section>
 
       <section className="grid gap-4 lg:grid-cols-2">
-        <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+        <article className="rounded-2xl border border-slate-700 bg-slate-800 p-5 shadow-sm sm:p-6">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-slate-800">Pengeluaran Terbesar</h2>
-              <p className="mt-0.5 text-xs text-slate-500">
+              <h2 className="text-base font-bold text-slate-100">Pengeluaran Terbesar</h2>
+              <p className="mt-0.5 text-xs text-slate-400">
                 {cycleRangeLabel}
               </p>
             </div>
           </div>
           {topExpenseCategories.length === 0 ? (
-            <p className="mt-6 rounded-xl bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">
+            <p className="mt-6 rounded-xl bg-slate-900 px-4 py-6 text-center text-sm text-slate-400">
               Belum ada pengeluaran bulan ini
             </p>
           ) : (
@@ -1032,53 +885,59 @@ export function DashboardView({
               {topExpenseCategories.map((item) => {
                 const pillarBadgeClass =
                   item.pillar === 'needs'
-                    ? 'bg-blue-50 text-blue-700'
+                    ? 'bg-sky-500/10 text-sky-300'
                     : item.pillar === 'savings'
-                      ? 'bg-emerald-50 text-emerald-700'
-                      : 'bg-violet-50 text-violet-700';
+                      ? 'bg-emerald-500/10 text-emerald-300'
+                      : 'bg-violet-500/10 text-violet-300';
                 return (
-                  <div key={item.id}>
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onNavigate('transactions')}
+                    aria-label={`Buka transaksi untuk kategori ${item.name}`}
+                    className="w-full rounded-xl px-2 py-2 text-left transition hover:bg-slate-800/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                  >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="truncate text-sm font-semibold text-slate-800">{item.name}</h3>
+                          <h3 className="truncate text-sm font-semibold text-slate-100">{item.name}</h3>
                           <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${pillarBadgeClass}`}>
                             {PILLAR_BADGE_LABELS[item.pillar]}
                           </span>
                         </div>
-                        <p className="mt-1 text-xs text-slate-500">{item.percent.toFixed(0)}% dari total pengeluaran</p>
+                        <p className="mt-1 text-xs text-slate-400">{item.percent.toFixed(0)}% dari total pengeluaran</p>
                       </div>
-                      <p className="shrink-0 whitespace-nowrap text-sm font-bold tabular-nums text-slate-800">{formatRupiah(item.amount)}</p>
+                      <p className="shrink-0 whitespace-nowrap text-sm font-bold tabular-nums text-slate-100">{formatRupiah(item.amount)}</p>
                     </div>
-                    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100">
+                    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-700">
                       <div
                         className="h-full rounded-full bg-rose-400"
                         style={{ width: `${Math.min(100, item.percent)}%` }}
                       />
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>
           )}
         </article>
 
-        <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+        <article className="rounded-2xl border border-slate-700 bg-slate-800 p-5 shadow-sm sm:p-6">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-slate-800">Transaksi Terbaru</h2>
-              <p className="mt-0.5 text-xs text-slate-500">Aktivitas terakhir di semua dompet</p>
+              <h2 className="text-base font-bold text-slate-100">Transaksi Terbaru</h2>
+              <p className="mt-0.5 text-xs text-slate-400">Aktivitas terakhir di semua dompet</p>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('transactions')}
-              className="shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+              className="shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/10"
             >
               Lihat Semua
             </button>
           </div>
           {recentTransactions.length === 0 ? (
-            <p className="mt-6 rounded-xl bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">
+            <p className="mt-6 rounded-xl bg-slate-900 px-4 py-6 text-center text-sm text-slate-400">
               Belum ada transaksi.
             </p>
           ) : (
@@ -1100,12 +959,12 @@ export function DashboardView({
                         : '';
                 return (
                   <div key={transaction.id} className="flex items-center gap-3 py-3">
-                    <div className={`shrink-0 rounded-lg bg-slate-50 p-2 ${typeMeta.color}`}>
+                    <div className={`shrink-0 rounded-lg bg-slate-900 p-2 ${typeMeta.color}`}>
                       <TypeIcon className="h-4 w-4" />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-semibold text-slate-800">{details.note}</p>
-                      <p className="flex min-w-0 items-center gap-1 truncate text-[11px] text-slate-500">
+                      <p className="truncate text-sm font-semibold text-slate-100">{details.note}</p>
+                      <p className="flex min-w-0 items-center gap-1 truncate text-[11px] text-slate-400">
                         {renderCategoryIcon(
                           transaction.category_id
                             ? categoryById.get(transaction.category_id)?.icon
@@ -1213,7 +1072,7 @@ export function DashboardView({
                   className={`group relative flex min-h-[96px] cursor-pointer flex-col items-start p-2 text-left transition-colors hover:bg-white/[0.04] sm:min-h-[108px] ${
                     isLastColumn ? '' : 'border-r border-white/[0.06]'
                   } ${isLastRow ? '' : 'border-b border-white/[0.06]'} ${
-                    inSelectedMonth ? 'bg-slate-800/20 text-slate-300' : 'bg-slate-950/35 text-slate-600'
+                    inSelectedMonth ? 'bg-slate-800/20 text-slate-300' : 'bg-slate-950/35 text-slate-400'
                   }`}
                 >
                   <span
@@ -1222,7 +1081,7 @@ export function DashboardView({
                         ? 'bg-emerald-500 font-bold text-slate-950 shadow-sm'
                         : inSelectedMonth
                           ? 'font-medium text-slate-300 group-hover:bg-white/10'
-                          : 'font-medium text-slate-600 group-hover:bg-white/10'
+                          : 'font-medium text-slate-400 group-hover:bg-white/10'
                     }`}
                   >
                     {day}

@@ -7,6 +7,40 @@ export function formatRupiah(amount: number): string {
   return `${isNegative ? '-' : ''}Rp ${formatted}`;
 }
 
+export function getErrorMessage(
+  error: unknown,
+  fallback = 'Terjadi kesalahan yang tidak diketahui.'
+): string {
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    const message = error.message;
+    if (typeof message === 'string') return message;
+  }
+  return fallback;
+}
+
+export function formatCycleRangeLabel(range: {
+  startDate: string;
+  endDate: string;
+}): string {
+  const [startYear, startMonth, startDay] = range.startDate.split('-').map(Number);
+  const [endYear, endMonth, endDay] = range.endDate.split('-').map(Number);
+  const start = new Date(startYear, startMonth - 1, startDay);
+  const end = new Date(endYear, endMonth - 1, endDay);
+  const startOptions: Intl.DateTimeFormatOptions = {
+    day: 'numeric',
+    month: 'short',
+    ...(startYear !== endYear ? { year: 'numeric' } : {}),
+  };
+  const endOptions: Intl.DateTimeFormatOptions = {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  };
+  const startLabel = new Intl.DateTimeFormat('id-ID', startOptions).format(start);
+  const endLabel = new Intl.DateTimeFormat('id-ID', endOptions).format(end);
+  return `${startLabel} – ${endLabel}`;
+}
+
 export function formatNumberInput(value: number | string): string {
   const digits = String(value).replace(/\D/g, '');
   if (!digits) return '';
@@ -203,10 +237,33 @@ function escapeCsvCell(value: string | number): string {
   return str;
 }
 
+export function exportRowsToCsv(
+  headers: readonly string[],
+  rows: readonly (string | number)[][],
+  fileName: string
+): void {
+  const csvContent =
+    '\uFEFF' +
+    [headers, ...rows].map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
+
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName.toLowerCase().endsWith('.csv') ? fileName : `${fileName}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+type ExportableTransaction = Pick<Transaction, 'date' | 'type' | 'account_id' | 'amount'> &
+  Partial<Pick<Transaction, 'to_account_id' | 'category_id' | 'note'>>;
+
 export function exportTransactionsToCsv(
-  transactions: Transaction[],
-  accounts: Account[],
-  categories: Category[],
+  transactions: readonly ExportableTransaction[],
+  accounts: readonly Pick<Account, 'id' | 'name'>[],
+  categories: readonly Pick<Category, 'id' | 'name'>[],
   monthYear: string
 ): void {
   const accountMap = new Map(accounts.map((a) => [a.id, a.name]));
@@ -236,17 +293,5 @@ export function exportTransactionsToCsv(
       tx.note ?? '',
     ]);
 
-  const csvContent =
-    '\uFEFF' +
-    [headers, ...rows].map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
-
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.setAttribute('download', `transaksi-${monthYear}.csv`);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  exportRowsToCsv(headers, rows, `transaksi-${monthYear}.csv`);
 }

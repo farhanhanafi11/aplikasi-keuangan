@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { formatRupiah } from '@/lib/format';
+import { formatRupiah, getErrorMessage } from '@/lib/format';
 import type { Account, Debt } from '@/types/finance';
 import { ConfirmDialog } from './ConfirmDialog';
 import { RupiahInput } from './RupiahInput';
@@ -30,14 +30,6 @@ type DebtFilter = 'active' | 'settled';
 
 function getRemainingAmount(debt: Debt): number {
   return Math.max(0, Number(debt.total_amount) - Number(debt.paid_amount));
-}
-
-function getErrorMessage(error: unknown, fallback: string): string {
-  if (typeof error === 'object' && error !== null && 'message' in error) {
-    const message = error.message;
-    if (typeof message === 'string') return message;
-  }
-  return fallback;
 }
 
 export function DebtsView({ accounts, debts, onRefresh, onToast }: DebtsViewProps) {

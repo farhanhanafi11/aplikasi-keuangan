@@ -12,7 +12,28 @@ export function migrateLegacyUserStorage(userId: string): void {
 
   for (let index = 0; index < window.localStorage.length; index += 1) {
     const key = window.localStorage.key(index);
-    if (key?.startsWith('budget_rollover_action_')) legacyKeys.push(key);
+    if (!key?.startsWith('budget_rollover_action_')) continue;
+
+    const userSuffix = `_${userId}`;
+    if (!key.endsWith(userSuffix)) {
+      legacyKeys.push(key);
+      continue;
+    }
+
+    const onceSuffixedKey = key.slice(0, -userSuffix.length);
+    let unsuffixedKey = onceSuffixedKey;
+    while (unsuffixedKey.endsWith(userSuffix)) {
+      unsuffixedKey = unsuffixedKey.slice(0, -userSuffix.length);
+    }
+    if (unsuffixedKey !== onceSuffixedKey) {
+      const normalizedKey = `${unsuffixedKey}${userSuffix}`;
+      const value = window.localStorage.getItem(key);
+      if (value !== null && window.localStorage.getItem(normalizedKey) === null) {
+        window.localStorage.setItem(normalizedKey, value);
+      }
+      window.localStorage.removeItem(key);
+      index -= 1;
+    }
   }
 
   for (const key of legacyKeys) {

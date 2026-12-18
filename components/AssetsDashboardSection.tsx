@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   CreditCard,
   Eye,
@@ -16,16 +16,18 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { formatRupiah } from '@/lib/format';
+import { formatRupiah, getErrorMessage } from '@/lib/format';
 import {
   getBudgetCycleRange,
   getCurrentBudgetCycleMonth,
+  getNetWorthSummary,
   isTransferTransaction,
   shiftMonth,
   type BudgetCycleStartDay,
 } from '@/lib/transactionUtils';
 import type {
   Account,
+  Debt,
   HouseholdAsset,
   HouseholdAssetClass,
   Transaction,
@@ -36,8 +38,11 @@ import { RupiahInput } from './RupiahInput';
 interface AssetsDashboardSectionProps {
   userId: string;
   accounts: Account[];
+  assets: HouseholdAsset[];
+  debts: Debt[];
   transactions: Transaction[];
   cycleStartDay: BudgetCycleStartDay;
+  onRefresh: () => Promise<void>;
   onToast: (type: 'success' | 'error', text: string) => void;
 }
 
@@ -87,7 +92,7 @@ const GROUPS: Record<HouseholdAssetClass, AssetGroupConfig> = {
     dot: '#fbbf24',
   },
   liability: {
-    label: 'Kewajiban / Utang',
+    label: 'Kewajiban Manual (Terpisah)',
     icon: CreditCard,
     subcategories: [
       'KPR',
@@ -104,23 +109,16 @@ const GROUPS: Record<HouseholdAssetClass, AssetGroupConfig> = {
 
 const GROUP_ORDER: HouseholdAssetClass[] = ['liquid', 'investment', 'fixed', 'liability'];
 
-function getErrorMessage(error: unknown): string {
-  if (typeof error === 'object' && error !== null && 'message' in error) {
-    const message = error.message;
-    if (typeof message === 'string') return message;
-  }
-  return 'Terjadi kesalahan yang tidak diketahui.';
-}
-
 export function AssetsDashboardSection({
   userId,
   accounts,
+  assets,
+  debts,
   transactions,
   cycleStartDay,
+  onRefresh,
   onToast,
 }: AssetsDashboardSectionProps) {
-  const [assets, setAssets] = useState<HouseholdAsset[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [deletingAssetId, setDeletingAssetId] = useState<string | null>(null);
   const [hideAmounts, setHideAmounts] = useState(false);
@@ -134,30 +132,18 @@ export function AssetsDashboardSection({
   const [acquisitionValue, setAcquisitionValue] = useState(0);
   const [notes, setNotes] = useState('');
 
-  const fetchAssets = useCallback(async () => {
-    setIsLoading(true);
-    try {
-      const { data, error } = await supabase
-        .from('household_assets')
-        .select('*')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: true });
-
-      if (error) throw error;
-      setAssets((data ?? []) as HouseholdAsset[]);
-    } catch (error: unknown) {
-      onToast('error', `Gagal memuat aset keluarga: ${getErrorMessage(error)}`);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [onToast, userId]);
-
-  useEffect(() => {
-    void fetchAssets();
-  }, [fetchAssets]);
-
-  const totalWalletBalance = useMemo(
-    () => accounts.reduce((sum, account) => sum + Number(account.balance || 0), 0),
+  const liquidWalletBalance = useMemo(
+    () =>
+      accounts
+        .filter((account) => account.type !== 'investment')
+        .reduce((sum, account) => sum + Number(account.balance || 0), 0),
+    [accounts]
+  );
+  const investmentWalletBalance = useMemo(
+    () =>
+      accounts
+        .filter((account) => account.type === 'investment')
+        .reduce((sum, account) => sum + Number(account.balance || 0), 0),
     [accounts]
   );
 
@@ -172,6 +158,10 @@ export function AssetsDashboardSection({
     return grouped;
   }, [assets]);
 
+  const netWorthSummary = useMemo(
+    () => getNetWorthSummary(accounts, assets, debts),
+    [accounts, assets, debts]
+  );
   const completedExpenseAverage = useMemo(() => {
     const today = new Date();
     const todayDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
@@ -218,15 +208,16 @@ export function AssetsDashboardSection({
     const sumGroup = (group: HouseholdAssetClass) =>
       assetsByGroup[group].reduce((sum, asset) => sum + Number(asset.current_value || 0), 0);
     return {
-      liquid: totalWalletBalance + sumGroup('liquid'),
-      investment: sumGroup('investment'),
+      liquid: liquidWalletBalance + sumGroup('liquid'),
+      investment: investmentWalletBalance + sumGroup('investment'),
       fixed: sumGroup('fixed'),
-      liability: sumGroup('liability'),
+      manualLiability: netWorthSummary.manualLiabilitiesExcluded,
     };
-  }, [assetsByGroup, totalWalletBalance]);
+  }, [assetsByGroup, investmentWalletBalance, liquidWalletBalance, netWorthSummary]);
 
-  const totalAssets = groupTotals.liquid + groupTotals.investment + groupTotals.fixed;
-  const netWorth = totalAssets - groupTotals.liability;
+  const totalAssets = netWorthSummary.totalAssets;
+  const totalLiabilities = netWorthSummary.totalLiabilities;
+  const netWorth = netWorthSummary.netWorth;
   const liquidityMonths =
     completedExpenseAverage.amount > 0
       ? groupTotals.liquid / completedExpenseAverage.amount
@@ -234,8 +225,8 @@ export function AssetsDashboardSection({
   const productiveRatio = netWorth > 0 ? (groupTotals.investment / netWorth) * 100 : 0;
   const debtRatio =
     totalAssets > 0
-      ? (groupTotals.liability / totalAssets) * 100
-      : groupTotals.liability > 0
+      ? (totalLiabilities / totalAssets) * 100
+      : totalLiabilities > 0
         ? 100
         : 0;
 
@@ -248,6 +239,12 @@ export function AssetsDashboardSection({
       color: GROUPS.investment.dot,
     },
     { key: 'fixed', label: 'Aset Tetap / Guna', amount: groupTotals.fixed, color: GROUPS.fixed.dot },
+    {
+      key: 'receivables',
+      label: 'Piutang Aktif',
+      amount: netWorthSummary.receivables,
+      color: '#a78bfa',
+    },
   ];
   const compositionCircumference = 2 * Math.PI * 50;
   let compositionOffset = 0;
@@ -314,7 +311,7 @@ export function AssetsDashboardSection({
         'success',
         editingAsset ? 'Data aset berhasil diperbarui.' : 'Aset baru berhasil ditambahkan.'
       );
-      await fetchAssets();
+      await onRefresh();
     } catch (error: unknown) {
       onToast('error', `Gagal menyimpan aset: ${getErrorMessage(error)}`);
     } finally {
@@ -334,7 +331,7 @@ export function AssetsDashboardSection({
       if (error) throw error;
       setAssetToDelete(null);
       onToast('success', `Item "${asset.name}" berhasil dihapus.`);
-      await fetchAssets();
+      await onRefresh();
     } catch (error: unknown) {
       onToast('error', `Gagal menghapus item: ${getErrorMessage(error)}`);
     } finally {
@@ -396,13 +393,7 @@ export function AssetsDashboardSection({
         </p>
       </header>
 
-      {isLoading ? (
-        <div className="flex items-center justify-center gap-3 rounded-2xl border border-slate-700/70 bg-slate-800 p-12 text-sm text-slate-400">
-          <Loader2 className="h-5 w-5 animate-spin text-emerald-400" />
-          Memuat neraca aset keluarga...
-        </div>
-      ) : (
-        <>
+      <>
           <section className="rounded-2xl border border-white/[0.08] bg-gradient-to-br from-slate-800 via-slate-800 to-emerald-950/50 p-6 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)]">
             <div className="grid items-center gap-7 lg:grid-cols-12">
               <div className="min-w-0 lg:col-span-6">
@@ -426,7 +417,12 @@ export function AssetsDashboardSection({
                 >
                   {displayAmount(netWorth)}
                 </p>
-                <p className="mt-1 text-sm text-slate-400">Total Aset − Total Kewajiban</p>
+                <p className="mt-1 text-sm text-slate-400">
+                  Saldo dompet + aset keluarga + piutang aktif − hutang aktif.
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Kewajiban manual ditampilkan terpisah dan tidak dihitung agar tidak terduplikasi dengan data Hutang &amp; Piutang.
+                </p>
                 <div className="mt-5 grid grid-cols-2 gap-3">
                   <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3.5">
                     <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-300">
@@ -436,12 +432,28 @@ export function AssetsDashboardSection({
                       {displayAmount(totalAssets)}
                     </p>
                   </div>
+                  <div className="rounded-xl border border-violet-500/20 bg-violet-500/10 p-3.5">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-violet-300">
+                      Piutang Aktif (Termasuk Aset)
+                    </p>
+                    <p className="mt-1 whitespace-nowrap text-sm font-bold tabular-nums text-violet-300">
+                      {displayAmount(netWorthSummary.receivables)}
+                    </p>
+                  </div>
                   <div className="rounded-xl border border-rose-500/20 bg-rose-500/10 p-3.5">
                     <p className="text-[11px] font-semibold uppercase tracking-wide text-rose-300">
-                      Total Kewajiban / Utang
+                      Hutang Aktif (Dikurangi)
                     </p>
                     <p className="mt-1 whitespace-nowrap text-sm font-bold tabular-nums text-rose-300">
-                      {displayAmount(groupTotals.liability)}
+                      {displayAmount(totalLiabilities)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-600/60 bg-slate-900/50 p-3.5">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                      Kewajiban Manual (Tidak Dihitung)
+                    </p>
+                    <p className="mt-1 whitespace-nowrap text-sm font-bold tabular-nums text-slate-300">
+                      {displayAmount(groupTotals.manualLiability)}
                     </p>
                   </div>
                 </div>
@@ -573,7 +585,13 @@ export function AssetsDashboardSection({
                 (sum, asset) => sum + Number(asset.current_value || 0),
                 0
               );
-              const total = group === 'liquid' ? customTotal + totalWalletBalance : customTotal;
+              const walletBalance =
+                group === 'liquid'
+                  ? liquidWalletBalance
+                  : group === 'investment'
+                    ? investmentWalletBalance
+                    : 0;
+              const total = customTotal + walletBalance;
 
               return (
                 <article
@@ -603,13 +621,13 @@ export function AssetsDashboardSection({
                   </header>
 
                   <div className="space-y-3 p-4 sm:p-5">
-                    {group === 'liquid' && (
+                    {(group === 'liquid' || group === 'investment') && (
                       <div className="flex items-start justify-between gap-3 rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3.5">
                         <div className="flex min-w-0 items-start gap-3">
                           <Wallet className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
                           <div className="min-w-0">
                             <p className="text-sm font-semibold text-slate-100">
-                              Saldo Seluruh Dompet Aktif
+                              {group === 'liquid' ? 'Saldo Dompet Likuid' : 'Saldo Dompet Investasi'}
                             </p>
                             <p className="mt-0.5 text-[11px] text-slate-400">
                               Otomatis dari Menu Dompet · tersinkron
@@ -617,9 +635,14 @@ export function AssetsDashboardSection({
                           </div>
                         </div>
                         <span className="whitespace-nowrap text-sm font-bold tabular-nums text-emerald-300">
-                          {displayAmount(totalWalletBalance)}
+                          {displayAmount(walletBalance)}
                         </span>
                       </div>
+                    )}
+                    {group === 'liability' && (
+                      <p className="rounded-xl border border-rose-500/20 bg-rose-500/10 p-3 text-[11px] text-rose-200">
+                        Kewajiban manual ini tidak masuk perhitungan kekayaan bersih. Catat hutang aktif di menu Hutang &amp; Piutang agar dihitung satu kali.
+                      </p>
                     )}
 
                     {groupAssets.length === 0 ? (
@@ -705,8 +728,7 @@ export function AssetsDashboardSection({
               );
             })}
           </section>
-        </>
-      )}
+      </>
 
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/70 p-4 backdrop-blur-sm">

@@ -30,18 +30,25 @@ import type {
   Budget,
   Category,
   Debt,
+  HouseholdAsset,
   NavTab,
   RecurringBill,
+  RecurringBillPayment,
   SavingsGoal,
   ToastMessage,
   Transaction,
   TransactionType,
+  BudgetPillarRatios,
+  BudgetRolloverChoice,
+  BudgetStrategyId,
 } from '@/types/finance';
 import {
   normalizeBudgetCycleStartDay,
+  parseManualBudgetOverrides,
+  type BudgetIncomeSource,
   type BudgetCycleStartDay,
 } from '@/lib/transactionUtils';
-import { setUserStorageItem } from '@/lib/userStorage';
+import { getUserStorageItem, setUserStorageItem } from '@/lib/userStorage';
 import { useExitAnimation } from '@/lib/useExitAnimation';
 import { DashboardView } from './DashboardView';
 import { WalletsView } from './WalletsView';
@@ -55,6 +62,71 @@ import TransactionsSection from './TransactionsSection';
 interface AppShellProps {
   user: User;
   onLogout: () => Promise<void>;
+}
+
+interface BudgetSettingsState {
+  budgetIncomeSource: BudgetIncomeSource;
+  strategyId: BudgetStrategyId;
+  customRatios: BudgetPillarRatios;
+  manualBudgetOverrides: Record<string, number>;
+  rolloverActions: Record<string, BudgetRolloverChoice>;
+}
+
+type BudgetSettingsUpdate = Partial<BudgetSettingsState>;
+
+const DEFAULT_BUDGET_SETTINGS: BudgetSettingsState = {
+  budgetIncomeSource: 'current',
+  strategyId: 'balanced',
+  customRatios: { needs: 50, wants: 30, savings: 20 },
+  manualBudgetOverrides: {},
+  rolloverActions: {},
+};
+
+function parseCustomRatios(value: unknown): BudgetPillarRatios {
+  const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Rasio anggaran tersimpan tidak valid.');
+  }
+  const ratios = parsed as Record<string, unknown>;
+  const needs = ratios.needs;
+  const wants = ratios.wants;
+  const savings = ratios.savings;
+  const isValidRatio = (ratio: unknown): ratio is number =>
+    typeof ratio === 'number' && Number.isFinite(ratio) && ratio >= 0 && ratio <= 100;
+  if (!isValidRatio(needs) || !isValidRatio(wants) || !isValidRatio(savings)) {
+    throw new Error('Rasio anggaran tersimpan tidak valid.');
+  }
+  return { needs, wants, savings };
+}
+
+function parseBudgetStrategyId(value: unknown): BudgetStrategyId {
+  if (value === 'balanced' || value === 'goals' || value === 'acceleration' || value === 'custom') {
+    return value;
+  }
+  if (value == null) return DEFAULT_BUDGET_SETTINGS.strategyId;
+  throw new Error('Strategi rasio anggaran tersimpan tidak valid.');
+}
+
+function parseRolloverActions(value: unknown): Record<string, BudgetRolloverChoice> {
+  const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Pilihan rollover anggaran tersimpan tidak valid.');
+  }
+  const actions: Record<string, BudgetRolloverChoice> = {};
+  for (const [month, action] of Object.entries(parsed)) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || (action !== 'rollover' && action !== 'saved' && action !== 'ignored')) {
+      throw new Error('Pilihan rollover anggaran tersimpan tidak valid.');
+    }
+    actions[month] = action;
+  }
+  return actions;
+}
+
+function parseBudgetIncomeSource(value: unknown): BudgetIncomeSource {
+  if (value === 'current' || value === 'previous' || value === 'end_of_month_salary') {
+    return value;
+  }
+  throw new Error('Sumber pemasukan anggaran tersimpan tidak valid.');
 }
 
 export function AppShell({ user, onLogout }: AppShellProps) {
@@ -75,6 +147,9 @@ export function AppShell({ user, onLogout }: AppShellProps) {
   const [isTransactionModalOpen, setIsTransactionModalOpen] = useState(false);
   const [dataLoading, setDataLoading] = useState(true);
   const [cycleStartDay, setCycleStartDay] = useState<BudgetCycleStartDay>(1);
+  const [budgetSettings, setBudgetSettings] = useState<BudgetSettingsState>(DEFAULT_BUDGET_SETTINGS);
+  const budgetSettingsRef = useRef(budgetSettings);
+  const budgetSettingsSaveQueue = useRef<Promise<void>>(Promise.resolve());
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [pullDistance, setPullDistance] = useState(0);
   const pullStartY = useRef<number | null>(null);
@@ -87,7 +162,9 @@ export function AppShell({ user, onLogout }: AppShellProps) {
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
   const [debts, setDebts] = useState<Debt[]>([]);
+  const [householdAssets, setHouseholdAssets] = useState<HouseholdAsset[]>([]);
   const [recurringBills, setRecurringBills] = useState<RecurringBill[]>([]);
+  const [recurringBillPayments, setRecurringBillPayments] = useState<RecurringBillPayment[]>([]);
 
   const [transactionModalRequest, setTransactionModalRequest] = useState<
     | { mode: 'add'; defaultAccountId?: string; type?: TransactionType; defaultDate?: string }
@@ -116,7 +193,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
   }, []);
 
   const fetchAllData = useCallback(async () => {
-    const [accRes, catRes, txRes, budRes, goalRes, debtRes, recurringBillRes, settingsRes] = await Promise.all([
+    const [accRes, catRes, txRes, budRes, goalRes, debtRes, householdAssetRes, recurringBillRes, billPaymentsRes, settingsRes] = await Promise.all([
       supabase
         .from('accounts')
         .select('*')
@@ -148,13 +225,23 @@ export function AppShell({ user, onLogout }: AppShellProps) {
         .eq('user_id', user.id)
         .order('created_at', { ascending: false }),
       supabase
+        .from('household_assets')
+        .select('*')
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: true }),
+      supabase
         .from('recurring_bills')
         .select('*')
         .eq('user_id', user.id)
         .order('due_day', { ascending: true }),
       supabase
+        .from('recurring_bill_payments')
+        .select('bill_id,user_id,cycle_key,transaction_id,paid_at')
+        .eq('user_id', user.id)
+        .order('cycle_key', { ascending: false }),
+      supabase
         .from('user_settings')
-        .select('cycle_start_day,mobile_grid_menus,mobile_bottom_menus')
+        .select('cycle_start_day,mobile_grid_menus,mobile_bottom_menus,budget_income_source,budget_strategy_id,budget_custom_ratios,manual_budget_overrides,budget_rollover_actions,legacy_budget_settings_migrated')
         .eq('user_id', user.id)
         .maybeSingle(),
     ]);
@@ -165,10 +252,13 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     if (budRes.error) addToast('error', `Gagal memuat anggaran: ${budRes.error.message}`);
     if (goalRes.error) addToast('error', `Gagal memuat target tabungan: ${goalRes.error.message}`);
     if (debtRes.error) addToast('error', `Gagal memuat hutang dan piutang: ${debtRes.error.message}`);
+    if (householdAssetRes.error) addToast('error', `Gagal memuat aset keluarga: ${householdAssetRes.error.message}`);
     if (recurringBillRes.error) addToast('error', `Gagal memuat tagihan rutin: ${recurringBillRes.error.message}`);
+    if (billPaymentsRes.error) addToast('error', `Gagal memuat histori pembayaran tagihan: ${billPaymentsRes.error.message}`);
     if (settingsRes.error) addToast('error', `Gagal memuat pengaturan pengguna: ${settingsRes.error.message}`);
     else {
       try {
+        const settingsRow = settingsRes.data;
         const nextStartDay = settingsRes.data
           ? normalizeBudgetCycleStartDay(settingsRes.data.cycle_start_day)
           : 1;
@@ -181,13 +271,75 @@ export function AppShell({ user, onLogout }: AppShellProps) {
           DEFAULT_MOBILE_BOTTOM_MENUS,
           3
         );
+        const isLegacyBudgetSettings = settingsRow?.legacy_budget_settings_migrated !== true;
+        const nextBudgetSettings: BudgetSettingsState = {
+          budgetIncomeSource: parseBudgetIncomeSource(
+            settingsRow?.budget_income_source ?? DEFAULT_BUDGET_SETTINGS.budgetIncomeSource
+          ),
+          strategyId: parseBudgetStrategyId(settingsRow?.budget_strategy_id),
+          customRatios: parseCustomRatios(
+            settingsRow?.budget_custom_ratios ?? DEFAULT_BUDGET_SETTINGS.customRatios
+          ),
+          manualBudgetOverrides: parseManualBudgetOverrides(
+            settingsRow?.manual_budget_overrides == null
+              ? null
+              : JSON.stringify(settingsRow.manual_budget_overrides)
+          ),
+          rolloverActions: parseRolloverActions(
+            settingsRow?.budget_rollover_actions ?? {}
+          ),
+        };
+        if (isLegacyBudgetSettings) {
+          const legacyIncomeSource = getUserStorageItem('budget_income_source', user.id);
+          if (legacyIncomeSource !== null) {
+            nextBudgetSettings.budgetIncomeSource = parseBudgetIncomeSource(legacyIncomeSource);
+          }
+          const legacyOverrides = window.localStorage.getItem(`monthly-budget-overrides:${user.id}`);
+          if (legacyOverrides !== null) {
+            nextBudgetSettings.manualBudgetOverrides = parseManualBudgetOverrides(legacyOverrides);
+          }
+          const legacyRolloverPrefix = 'budget_rollover_action_';
+          const legacyRolloverSuffix = `_${user.id}`;
+          for (let index = 0; index < window.localStorage.length; index += 1) {
+            const key = window.localStorage.key(index);
+            if (!key?.startsWith(legacyRolloverPrefix) || !key.endsWith(legacyRolloverSuffix)) continue;
+            const month = key.slice(legacyRolloverPrefix.length, -legacyRolloverSuffix.length);
+            const action = window.localStorage.getItem(key);
+            if (
+              /^\d{4}-(0[1-9]|1[0-2])$/.test(month) &&
+              (action === 'rollover' || action === 'saved' || action === 'ignored')
+            ) {
+              nextBudgetSettings.rolloverActions[month] = action;
+            }
+          }
+        }
         setCycleStartDay(nextStartDay);
         setMobileGridMenus(nextGridMenus);
         setMobileBottomMenus(nextBottomMenus);
+        budgetSettingsRef.current = nextBudgetSettings;
+        setBudgetSettings(nextBudgetSettings);
         setUserStorageItem('budget_cycle_start_day', user.id, String(nextStartDay));
         setUserStorageItem('mobile_grid_menus', user.id, JSON.stringify(nextGridMenus));
         setUserStorageItem('mobile_bottom_menus', user.id, JSON.stringify(nextBottomMenus));
         window.dispatchEvent(new Event('budget-cycle-settings-changed'));
+        if (isLegacyBudgetSettings) {
+          const { error } = await supabase.from('user_settings').upsert(
+            {
+              user_id: user.id,
+              budget_income_source: nextBudgetSettings.budgetIncomeSource,
+              budget_strategy_id: nextBudgetSettings.strategyId,
+              budget_custom_ratios: nextBudgetSettings.customRatios,
+              manual_budget_overrides: nextBudgetSettings.manualBudgetOverrides,
+              budget_rollover_actions: nextBudgetSettings.rolloverActions,
+              legacy_budget_settings_migrated: true,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'user_id' }
+          );
+          if (error) {
+            addToast('error', `Gagal menyinkronkan pengaturan anggaran lama: ${error.message}`);
+          }
+        }
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : 'Gagal membaca pengaturan siklus anggaran.';
         addToast('error', message);
@@ -200,9 +352,44 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     setBudgets((budRes.data as Budget[]) ?? []);
     setSavingsGoals((goalRes.data as SavingsGoal[]) ?? []);
     setDebts((debtRes.data as Debt[]) ?? []);
+    setHouseholdAssets((householdAssetRes.data as HouseholdAsset[]) ?? []);
     setRecurringBills((recurringBillRes.data as RecurringBill[]) ?? []);
+    setRecurringBillPayments((billPaymentsRes.data as RecurringBillPayment[]) ?? []);
     setDataLoading(false);
   }, [user.id, addToast]);
+
+  const saveBudgetSettings = useCallback(
+    (updates: BudgetSettingsUpdate) => {
+      const next = { ...budgetSettingsRef.current, ...updates };
+      budgetSettingsRef.current = next;
+      setBudgetSettings(next);
+
+      const save = budgetSettingsSaveQueue.current
+        .catch(() => undefined)
+        .then(async () => {
+          const { error } = await supabase.from('user_settings').upsert(
+            {
+              user_id: user.id,
+              budget_income_source: next.budgetIncomeSource,
+              budget_strategy_id: next.strategyId,
+              budget_custom_ratios: next.customRatios,
+              manual_budget_overrides: next.manualBudgetOverrides,
+              budget_rollover_actions: next.rolloverActions,
+              legacy_budget_settings_migrated: true,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'user_id' }
+          );
+          if (error) throw error;
+        });
+      budgetSettingsSaveQueue.current = save;
+      return save.catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : 'Terjadi kesalahan yang tidak diketahui.';
+        addToast('error', `Gagal menyimpan pengaturan anggaran: ${message}`);
+      });
+    },
+    [user.id, addToast]
+  );
 
   const saveCycleStartDay = useCallback(
     async (nextStartDay: BudgetCycleStartDay) => {
@@ -590,7 +777,6 @@ export function AppShell({ user, onLogout }: AppShellProps) {
             <>
               {activeTab === 'dashboard' && (
                 <DashboardView
-                  userId={user.id}
                   userEmail={user.email ?? ''}
                   accounts={accounts}
                   categories={categories}
@@ -598,6 +784,9 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                   budgets={budgets}
                   savingsGoals={savingsGoals}
                   cycleStartDay={cycleStartDay}
+                  budgetIncomeSource={budgetSettings.budgetIncomeSource}
+                  manualBudgetOverrides={budgetSettings.manualBudgetOverrides}
+                  budgetRolloverActions={budgetSettings.rolloverActions}
                   onAddTransaction={handleOpenAddTx}
                   onNavigate={setActiveTab}
                   mobileGridMenus={mobileGridMenus}
@@ -613,6 +802,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                   categories={categories}
                   transactions={transactions}
                   debts={debts}
+                  householdAssets={householdAssets}
                   cycleStartDay={cycleStartDay}
                 />
               )}
@@ -641,8 +831,15 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                   transactions={transactions}
                   budgets={budgets}
                   recurringBills={recurringBills}
+                  recurringBillPayments={recurringBillPayments}
                   cycleStartDay={cycleStartDay}
+                  budgetIncomeSource={budgetSettings.budgetIncomeSource}
+                  strategyId={budgetSettings.strategyId}
+                  customRatios={budgetSettings.customRatios}
+                  manualBudgetOverrides={budgetSettings.manualBudgetOverrides}
+                  budgetRolloverActions={budgetSettings.rolloverActions}
                   onSaveCycleStartDay={saveCycleStartDay}
+                  onSaveBudgetSettings={saveBudgetSettings}
                   onRefresh={refreshData}
                   onNavigateToWallets={() => setActiveTab('wallets')}
                   onToast={addToast}
@@ -652,8 +849,11 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                 <AssetsDashboardSection
                   userId={user.id}
                   accounts={accounts}
+                  assets={householdAssets}
+                  debts={debts}
                   transactions={transactions}
                   cycleStartDay={cycleStartDay}
+                  onRefresh={refreshData}
                   onToast={addToast}
                 />
               )}
@@ -675,9 +875,12 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                 />
               )}
               <TransactionsSection
+                userId={user.id}
                 accounts={accounts}
                 categories={categories}
                 savingsGoals={savingsGoals}
+                transactions={transactions}
+                addToast={addToast}
                 onRefreshData={refreshData}
                 pageVisible={activeTab === 'transactions'}
                 externalTransactionRequest={transactionModalRequest}

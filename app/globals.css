@@ -225,6 +225,66 @@ body textarea:focus {
   color: #fbbf24;
 }
 
+@page {
+  margin: 14mm;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #111827 !important;
+    color-scheme: light;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  .print-report,
+  .print-report * {
+    visibility: visible !important;
+  }
+
+  .print-report {
+    position: absolute !important;
+    inset: 0 auto auto 0;
+    width: 100%;
+    overflow: visible !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    color: #111827 !important;
+  }
+
+  .print-report * {
+    background-color: transparent !important;
+    border-color: #d1d5db !important;
+    color: #111827 !important;
+  }
+
+  .print-report table {
+    width: 100% !important;
+    min-width: 0 !important;
+    border-collapse: collapse;
+    font-size: 9pt;
+  }
+
+  .print-report th,
+  .print-report td {
+    padding: 6px !important;
+  }
+
+  .print-report th {
+    background: #f3f4f6 !important;
+  }
+
+  .print-hide {
+    display: none !important;
+  }
+}
+
 .text-blue-900,
 .text-blue-800,
 .text-blue-700,

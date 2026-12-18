@@ -5,6 +5,8 @@ import {
   BarChart3,
   ChevronLeft,
   ChevronRight,
+  Download,
+  Printer,
   TrendingDown,
   TrendingUp,
   Wallet,
@@ -22,22 +24,39 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { formatCompactRupiah, formatMonthLabel, formatRupiah } from '@/lib/format';
 import {
+  formatCompactRupiah,
+  formatCycleRangeLabel,
+  formatMonthLabel,
+  formatRupiah,
+  exportRowsToCsv,
+} from '@/lib/format';
+import {
+  classifyCategoryPillar,
   type BudgetCycleRange,
   type BudgetCycleStartDay,
   getBudgetCycleRange,
   getCurrentBudgetCycleMonth,
+  getNetWorthSummary,
   isTransferTransaction,
   shiftMonth,
 } from '@/lib/transactionUtils';
-import type { Account, BudgetPillar, Category, Debt, Transaction } from '@/types/finance';
+import type {
+  Account,
+  BudgetPillar,
+  Category,
+  Debt,
+  HouseholdAsset,
+  Transaction,
+} from '@/types/finance';
+import { TransactionsDrilldownDialog } from './TransactionsDrilldownDialog';
 
 interface AnalysisViewProps {
   accounts: Account[];
   categories: Category[];
   transactions: Transaction[];
   debts: Debt[];
+  householdAssets: HouseholdAsset[];
   cycleStartDay: BudgetCycleStartDay;
 }
 
@@ -51,6 +70,7 @@ interface CycleSummary {
   transactionCount: number;
   needsExpense: number;
   wantsExpense: number;
+  savingsExpense: number;
   categoryTotals: Map<string, number>;
 }
 
@@ -74,16 +94,6 @@ const PILLAR_STYLES: Record<BudgetPillar, string> = {
   wants: 'border-amber-500/25 bg-amber-500/10 text-amber-300',
   savings: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300',
 };
-
-function classifyCategoryPillar(category?: Category): BudgetPillar {
-  if (category?.pillar) return category.pillar;
-  const name = category?.name.toLocaleLowerCase('id-ID') ?? '';
-  if (/tabung|saving|investasi|dana darurat/.test(name)) return 'savings';
-  if (/makan|minum|transport|tagihan|utilitas|listrik|air|internet|pulsa|kesehatan|obat|rumah|sewa|kos|pendidikan|sekolah|sembako|dapur|bensin/.test(name)) {
-    return 'needs';
-  }
-  return 'wants';
-}
 
 function isOtherCategory(category?: Category): boolean {
   const name = category?.name.trim().toLocaleLowerCase('id-ID') ?? '';
@@ -122,25 +132,6 @@ function summarizeCategories(
     .sort((first, second) => second.total - first.total);
 }
 
-function formatCycleRangeLabel(range: BudgetCycleRange): string {
-  const start = new Date(`${range.startDate}T00:00:00`);
-  const end = new Date(`${range.endDate}T00:00:00`);
-  const startOptions: Intl.DateTimeFormatOptions = {
-    day: 'numeric',
-    month: 'short',
-    ...(start.getFullYear() !== end.getFullYear() ? { year: 'numeric' as const } : {}),
-  };
-  const endOptions: Intl.DateTimeFormatOptions = {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  };
-  return `${new Intl.DateTimeFormat('id-ID', startOptions).format(start)} – ${new Intl.DateTimeFormat(
-    'id-ID',
-    endOptions
-  ).format(end)}`;
-}
-
 function getPercentChange(current: number, previous: number): number | null {
   if (previous === 0) return current === 0 ? 0 : null;
   return ((current - previous) / Math.abs(previous)) * 100;
@@ -151,10 +142,12 @@ export function AnalysisView({
   categories,
   transactions,
   debts,
+  householdAssets,
   cycleStartDay,
 }: AnalysisViewProps) {
   const [cycleCount, setCycleCount] = useState<AnalysisCycleCount>(6);
   const [selectedCycleKey, setSelectedCycleKey] = useState<string | null>(null);
+  const [drilldownCategory, setDrilldownCategory] = useState<CategorySummary | null>(null);
 
   const today = new Date();
   const todayDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
@@ -163,7 +156,7 @@ export function AnalysisView({
     () => new Map(categories.map((category) => [category.id, category])),
     [categories]
   );
-  const analysis = useMemo(() => {
+  const analysis = (() => {
     const recordedCycleKeys = transactions
       .filter(
         (transaction) =>
@@ -189,6 +182,7 @@ export function AnalysisView({
         transactionCount: 0,
         needsExpense: 0,
         wantsExpense: 0,
+        savingsExpense: 0,
         categoryTotals: new Map<string, number>(),
       });
     }
@@ -223,6 +217,8 @@ export function AnalysisView({
           cycle.needsExpense += amount;
         } else if (classifyCategoryPillar(category) === 'wants') {
           cycle.wantsExpense += amount;
+        } else {
+          cycle.savingsExpense += amount;
         }
       }
     }
@@ -328,21 +324,11 @@ export function AnalysisView({
       latestCompletedPeriod,
       categories: categoriesByExpense,
     };
-  }, [activeCycleKey, categoryById, cycleCount, cycleStartDay, todayDate, transactions]);
+  })();
 
-  const activeDebts = debts.filter((debt) => debt.status === 'active');
-  const totalReceivable = activeDebts
-    .filter((debt) => debt.type === 'receivable')
-    .reduce(
-      (sum, debt) => sum + Math.max(0, Number(debt.total_amount) - Number(debt.paid_amount)),
-      0
-    );
-  const totalPayable = activeDebts
-    .filter((debt) => debt.type === 'payable')
-    .reduce(
-      (sum, debt) => sum + Math.max(0, Number(debt.total_amount) - Number(debt.paid_amount)),
-      0
-    );
+  const netWorthSummary = getNetWorthSummary(accounts, householdAssets, debts);
+  const totalReceivable = netWorthSummary.receivables;
+  const totalPayable = netWorthSummary.payables;
   const hasCompletedCycleComparison =
     analysis.latestCompletedCycle !== null && analysis.previousCompletedCycle !== null;
   const averageIncomeChange = hasCompletedCycleComparison
@@ -378,10 +364,7 @@ export function AnalysisView({
   const savingsRateChange = hasCompletedCycleComparison
     ? getPercentChange(latestCompletedSavingsRate, previousCompletedSavingsRate)
     : null;
-  const totalAccountBalance = accounts.reduce(
-    (sum, account) => sum + Number(account.balance ?? 0),
-    0
-  );
+  const totalAccountBalance = netWorthSummary.accountBalance;
   const emergencyFundMonths =
     analysis.averageNeedsExpense > 0
       ? totalAccountBalance / analysis.averageNeedsExpense
@@ -398,7 +381,7 @@ export function AnalysisView({
     analysis.completedExpense > 0
       ? (analysis.completedCategorizedExpense / analysis.completedExpense) * 100
       : null;
-  const currentNetWorth = totalAccountBalance + totalReceivable - totalPayable;
+  const currentNetWorth = netWorthSummary.netWorth;
   const netWorthData = analysis.cycles.map((cycle) => {
     const cashflowAfterCycle = transactions.reduce((sum, transaction) => {
       if (isTransferTransaction(transaction)) return sum;
@@ -483,6 +466,24 @@ export function AnalysisView({
   const visibleCategories = selectedCycle
     ? summarizeCategories(selectedCycle.categoryTotals, categoryById, selectedCycle.expense, 1)
     : analysis.categories;
+  const reportCycles = selectedCycle ? [selectedCycle] : analysis.cycles;
+  const drilldownCycles = selectedCycle ? [selectedCycle] : analysis.cycles;
+  const drilldownStartDate = drilldownCycles[0]?.range.startDate;
+  const drilldownEndDate = drilldownCycles[drilldownCycles.length - 1]?.range.endDate;
+  const drilldownTransactions = drilldownCategory && drilldownStartDate && drilldownEndDate
+    ? transactions.filter((transaction) => {
+        const transactionDate = transaction.date.slice(0, 10);
+        return (
+          transaction.type === 'expense' &&
+          !isTransferTransaction(transaction) &&
+          transactionDate >= drilldownStartDate &&
+          transactionDate <= drilldownEndDate &&
+          (drilldownCategory.id === '__uncategorized__'
+            ? !transaction.category_id
+            : transaction.category_id === drilldownCategory.id)
+        );
+      })
+    : [];
   const chartCycles = cycleCount === 1 ? analysis.allCycles : analysis.cycles;
   const chartData = chartCycles.map((cycle) => ({
     key: cycle.key,
@@ -526,6 +527,35 @@ export function AnalysisView({
       return <p className="mt-2 text-[11px] text-slate-500">Siklus awal pencatatan</p>;
     }
     return renderChange(change, positiveIsGood);
+  };
+  const exportCashFlowReport = () => {
+    const headers = [
+      'Siklus',
+      'Total Pemasukan',
+      'Kebutuhan',
+      'Keinginan',
+      'Tabungan',
+      'Total Pengeluaran',
+      'Arus Kas Bersih',
+      'Rasio Tabungan (%)',
+    ];
+    const rows = reportCycles.map((cycle) => {
+      const netCashFlow = cycle.income - cycle.expense;
+      return [
+        formatCycleRangeLabel(cycle.range),
+        cycle.income,
+        cycle.needsExpense,
+        cycle.wantsExpense,
+        cycle.savingsExpense,
+        cycle.expense,
+        netCashFlow,
+        cycle.income > 0 ? Number(((netCashFlow / cycle.income) * 100).toFixed(2)) : '',
+      ];
+    });
+    const fileName = selectedCycle
+      ? `laporan-arus-kas-${selectedCycle.key}.csv`
+      : `laporan-arus-kas-${cycleCount}-siklus.csv`;
+    exportRowsToCsv(headers, rows, fileName);
   };
 
   return (
@@ -904,7 +934,10 @@ export function AnalysisView({
           <div className="mb-5">
             <h2 className="text-base font-bold text-slate-50">Tren Saldo &amp; Kekayaan Bersih</h2>
             <p className="mt-1 text-xs text-slate-400">
-              Saldo terkini disesuaikan arus kas non-transfer; riwayat hutang memakai posisi aktif saat ini karena snapshot historis tidak tersedia.
+              Kekayaan bersih = saldo semua dompet + aset keluarga non-kewajiban + piutang aktif − hutang aktif. Kewajiban manual ditampilkan terpisah agar tidak terhitung ganda.
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              Tren historis menyesuaikan arus kas non-transfer; aset keluarga dan posisi hutang/piutang memakai nilai saat ini karena snapshot historis tidak tersedia.
             </p>
           </div>
           {netWorthData.length === 0 ? (
@@ -1018,6 +1051,91 @@ export function AnalysisView({
         </div>
       </section>
 
+      <section className="print-report overflow-hidden rounded-2xl border border-white/[0.08] bg-slate-800 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)]">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/[0.08] px-5 py-4 sm:px-6">
+          <div>
+            <h2 className="text-base font-bold text-slate-50">Laporan Arus Kas per Siklus</h2>
+            <p className="mt-1 text-xs text-slate-400">
+              Rasio tabungan = (pemasukan − pengeluaran) ÷ pemasukan. Transfer antar dompet tidak dihitung.
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              {selectedCycle
+                ? formatCycleRangeLabel(selectedCycle.range)
+                : `${reportCycles.length} siklus · ${dateRangeLabel}`}
+            </p>
+          </div>
+          <div className="print-hide flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={exportCashFlowReport}
+              className="inline-flex items-center gap-2 rounded-lg border border-white/[0.1] px-3 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-700"
+            >
+              <Download className="h-4 w-4" />
+              Ekspor CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-2 rounded-lg border border-white/[0.1] px-3 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-700"
+            >
+              <Printer className="h-4 w-4" />
+              Cetak
+            </button>
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[980px] text-left text-xs">
+            <thead className="bg-slate-900/70 uppercase tracking-wide text-slate-400">
+              <tr>
+                <th className="px-4 py-3 font-semibold">Siklus</th>
+                <th className="px-4 py-3 text-right font-semibold">Pemasukan</th>
+                <th className="px-4 py-3 text-right font-semibold">Kebutuhan</th>
+                <th className="px-4 py-3 text-right font-semibold">Keinginan</th>
+                <th className="px-4 py-3 text-right font-semibold">Tabungan</th>
+                <th className="px-4 py-3 text-right font-semibold">Pengeluaran</th>
+                <th className="px-4 py-3 text-right font-semibold">Arus Kas Bersih</th>
+                <th className="px-4 py-3 text-right font-semibold">Rasio Tabungan</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/[0.06] text-slate-200">
+              {reportCycles.map((cycle) => {
+                const netCashFlow = cycle.income - cycle.expense;
+                const savingsRate =
+                  cycle.income > 0 ? `${((netCashFlow / cycle.income) * 100).toFixed(1)}%` : '—';
+                return (
+                  <tr key={cycle.key}>
+                    <td className="whitespace-nowrap px-4 py-3 font-semibold">
+                      {formatCycleRangeLabel(cycle.range)}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
+                      {formatRupiah(cycle.income)}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
+                      {formatRupiah(cycle.needsExpense)}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
+                      {formatRupiah(cycle.wantsExpense)}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
+                      {formatRupiah(cycle.savingsExpense)}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
+                      {formatRupiah(cycle.expense)}
+                    </td>
+                    <td className={`whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums ${netCashFlow >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+                      {formatRupiah(netCashFlow)}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
+                      {savingsRate}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <section className="overflow-hidden rounded-2xl border border-white/[0.08] bg-slate-800 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)]">
         <div className="border-b border-white/[0.08] px-5 py-4 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1073,7 +1191,14 @@ export function AnalysisView({
                       <span className="mr-2 text-xs font-semibold text-slate-500">
                         {String(index + 1).padStart(2, '0')}
                       </span>
-                      <span className="font-semibold">{category.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => setDrilldownCategory(category)}
+                        aria-label={`Lihat transaksi kategori ${category.name}`}
+                        className="font-semibold text-left text-slate-100 underline decoration-slate-600 underline-offset-4 transition hover:text-emerald-300"
+                      >
+                        {category.name}
+                      </button>
                     </td>
                     <td className="px-5 py-3.5">
                       <span
@@ -1098,6 +1223,16 @@ export function AnalysisView({
           </div>
         )}
       </section>
+      {drilldownCategory && (
+        <TransactionsDrilldownDialog
+          title={`Transaksi · ${drilldownCategory.name}`}
+          subtitle={selectedCycle ? formatCycleRangeLabel(selectedCycle.range) : dateRangeLabel}
+          transactions={drilldownTransactions}
+          accounts={accounts}
+          categories={categories}
+          onClose={() => setDrilldownCategory(null)}
+        />
+      )}
     </div>
   );
 }

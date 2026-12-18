@@ -37,46 +37,46 @@ export function AuthScreen() {
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-900 via-slate-800 to-emerald-950 p-4">
-      <div className="bg-white p-8 rounded-2xl shadow-lg shadow-slate-200/60 w-full max-w-md border border-slate-200">
+      <div className="bg-slate-800 p-8 rounded-2xl shadow-lg shadow-slate-200/60 w-full max-w-md border border-slate-700">
         <div className="flex items-center gap-3.5 mb-6">
-          <div className="p-3 bg-emerald-100 text-emerald-700 rounded-xl">
+          <div className="p-3 bg-emerald-500/15 text-emerald-300 rounded-xl">
             <Wallet className="w-7 h-7" />
           </div>
           <div>
-            <h1 className="text-xl font-bold text-slate-800">Pelacak Keuangan</h1>
-            <p className="text-sm text-slate-500">
+            <h1 className="text-xl font-bold text-slate-100">Pelacak Keuangan</h1>
+            <p className="text-sm text-slate-400">
               {isRegister ? 'Buat akun baru Anda' : 'Masuk ke catatan keuangan Anda'}
             </p>
           </div>
         </div>
 
         {errorMsg && (
-          <div className="mb-4 p-3 bg-red-50 border border-red-200 text-red-600 text-sm rounded-xl">
+          <div className="mb-4 p-3 bg-rose-500/10 border border-rose-500/30 text-rose-400 text-sm rounded-xl">
             {errorMsg}
           </div>
         )}
 
         {infoMsg && (
-          <div className="mb-4 p-3 bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm rounded-xl">
+          <div className="mb-4 p-3 bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-sm rounded-xl">
             {infoMsg}
           </div>
         )}
 
         <form onSubmit={handleAuth} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1.5">Email</label>
+            <label className="block text-sm font-medium text-slate-300 mb-1.5">Email</label>
             <input
               type="email"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="nama@email.com"
-              className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="w-full px-3.5 py-2.5 border border-slate-600 rounded-xl text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1.5">Password</label>
+            <label className="block text-sm font-medium text-slate-300 mb-1.5">Password</label>
             <input
               type="password"
               required
@@ -84,7 +84,7 @@ export function AuthScreen() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Minimal 6 karakter"
-              className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="w-full px-3.5 py-2.5 border border-slate-600 rounded-xl text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
           </div>
 
@@ -98,7 +98,7 @@ export function AuthScreen() {
           </button>
         </form>
 
-        <p className="mt-6 text-center text-sm text-slate-600">
+        <p className="mt-6 text-center text-sm text-slate-400">
           {isRegister ? 'Sudah punya akun?' : 'Belum punya akun?'}{' '}
           <button
             type="button"
@@ -107,7 +107,7 @@ export function AuthScreen() {
               setErrorMsg('');
               setInfoMsg('');
             }}
-            className="text-emerald-600 font-semibold hover:underline cursor-pointer"
+            className="text-emerald-400 font-semibold hover:underline cursor-pointer"
           >
             {isRegister ? 'Masuk di sini' : 'Daftar di sini'}
           </button>

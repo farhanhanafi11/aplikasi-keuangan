@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CalendarRange,
@@ -17,9 +17,10 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import {
+  formatCycleRangeLabel,
+  getErrorMessage,
   formatMonthLabel,
   formatRupiah,
-  getCurrentMonthYear,
 } from '@/lib/format';
 import { resolveCategoryIconName } from '@/lib/categoryIcons';
 import { CategoryIconPicker } from './CategoryIconPicker';
@@ -31,34 +32,34 @@ import type {
   AccountType,
   Budget,
   BudgetPillar,
+  BudgetPillarRatios,
+  BudgetRolloverChoice,
+  BudgetStrategyId,
   Category,
   RecurringBill,
+  RecurringBillPayment,
   Transaction,
 } from '@/types/finance';
 import { CategoryIcon } from './CategoryIcon';
 import { RupiahInput } from './RupiahInput';
 import { RecurringBillsPanel } from './RecurringBillsPanel';
-import {
-  getUserStorageItem,
-  removeUserStorageItem,
-  setUserStorageItem,
-} from '@/lib/userStorage';
+import { TransactionsDrilldownDialog } from './TransactionsDrilldownDialog';
 import {
   type BudgetIncomeSource,
   type BudgetRolloverAction,
   type BudgetCycleStartDay,
+  classifyCategoryPillar,
   getBudgetCycleIncome,
   getBudgetCycleRange,
   getBudgetBaseBudget,
   getBudgetIncomeForSource,
   getBudgetTotalWithRollover,
   getCurrentBudgetCycleMonth,
-  getEligibleBudgetExpenseUsed,
   getEndOfMonthSalaryIncome,
   getNetBudgetUsed,
   isAccountIncludedInBudget,
+  isSavingsContribution,
   isTransferTransaction,
-  parseManualBudgetOverrides,
   shiftMonth,
 } from '@/lib/transactionUtils';
 
@@ -69,16 +70,27 @@ interface BudgetsViewProps {
   transactions: Transaction[];
   budgets: Budget[];
   recurringBills: RecurringBill[];
+  recurringBillPayments: RecurringBillPayment[];
   cycleStartDay: BudgetCycleStartDay;
+  budgetIncomeSource: BudgetIncomeSource;
+  strategyId: BudgetStrategyId;
+  customRatios: BudgetPillarRatios;
+  manualBudgetOverrides: Record<string, number>;
+  budgetRolloverActions: Record<string, BudgetRolloverChoice>;
   onSaveCycleStartDay: (startDay: BudgetCycleStartDay) => Promise<void>;
+  onSaveBudgetSettings: (updates: {
+    budgetIncomeSource?: BudgetIncomeSource;
+    strategyId?: BudgetStrategyId;
+    customRatios?: BudgetPillarRatios;
+    manualBudgetOverrides?: Record<string, number>;
+    rolloverActions?: Record<string, BudgetRolloverChoice>;
+  }) => Promise<void>;
   onRefresh: () => Promise<void>;
   onNavigateToWallets: () => void;
   onToast: (type: 'success' | 'error', text: string) => void;
 }
 
-type StrategyId = 'balanced' | 'goals' | 'acceleration' | 'custom';
 type AllocationMethod = 'equal' | 'proportional';
-type PillarRatios = Record<BudgetPillar, number>;
 type ModalType = 'category' | 'budget' | 'total' | 'allocation' | 'overage' | null;
 interface UsageChartCategory {
   id: string;
@@ -126,7 +138,7 @@ const PILLARS: {
   },
 ];
 
-const STRATEGIES: Record<Exclude<StrategyId, 'custom'>, { label: string; ratios: PillarRatios }> = {
+const STRATEGIES: Record<Exclude<BudgetStrategyId, 'custom'>, { label: string; ratios: BudgetPillarRatios }> = {
   balanced: {
     label: '50 / 30 / 20 — Standar Keluarga Seimbang',
     ratios: { needs: 50, wants: 30, savings: 20 },
@@ -167,37 +179,11 @@ const USAGE_CHART_COLORS = [
   '#94a3b8',
 ];
 
-const isBudgetPillar = (value: unknown): value is BudgetPillar =>
-  value === 'needs' || value === 'wants' || value === 'savings';
-
 async function getAuthenticatedUserId(): Promise<string> {
   const { data, error } = await supabase.auth.getUser();
   if (error) throw error;
   if (!data.user?.id) throw new Error('Sesi pengguna tidak ditemukan. Silakan masuk kembali.');
   return data.user.id;
-}
-
-function getErrorMessage(error: unknown, fallback: string): string {
-  if (typeof error === 'object' && error !== null && 'message' in error) {
-    const message = error.message;
-    if (typeof message === 'string') return message;
-  }
-  return fallback;
-}
-
-function formatCycleRangeLabel(startDate: string, endDate: string): string {
-  const start = new Date(`${startDate}T00:00:00`);
-  const end = new Date(`${endDate}T00:00:00`);
-  const startLabel = new Intl.DateTimeFormat('id-ID', {
-    day: 'numeric',
-    month: 'short',
-  }).format(start);
-  const endLabel = new Intl.DateTimeFormat('id-ID', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  }).format(end);
-  return `${startLabel} – ${endLabel}`;
 }
 
 export function BudgetsView({
@@ -207,8 +193,15 @@ export function BudgetsView({
   transactions,
   budgets,
   recurringBills,
+  recurringBillPayments,
   cycleStartDay: savedCycleStartDay,
+  budgetIncomeSource,
+  strategyId,
+  customRatios,
+  manualBudgetOverrides,
+  budgetRolloverActions,
   onSaveCycleStartDay,
+  onSaveBudgetSettings,
   onRefresh,
   onNavigateToWallets,
   onToast,
@@ -216,24 +209,12 @@ export function BudgetsView({
   const [selectedMonth, setSelectedMonth] = useState(() =>
     getCurrentBudgetCycleMonth(savedCycleStartDay, new Date())
   );
+  const [previousSavedCycleStartDay, setPreviousSavedCycleStartDay] =
+    useState(savedCycleStartDay);
   const [cycleStartDay, setCycleStartDay] = useState<BudgetCycleStartDay>(savedCycleStartDay);
-  const [budgetIncomeSource, setBudgetIncomeSource] = useState<BudgetIncomeSource>('current');
-  const [cycleSettingsLoaded, setCycleSettingsLoaded] = useState(false);
   const [cycleSettingsOpen, setCycleSettingsOpen] = useState(false);
   const [isSavingCycleSettings, setIsSavingCycleSettings] = useState(false);
   const [cycleSettingsError, setCycleSettingsError] = useState<string | null>(null);
-  const [rolloverState, setRolloverState] = useState<{
-    month: string;
-    action: BudgetRolloverAction;
-  }>({ month: '', action: null });
-  const [strategyId, setStrategyId] = useState<StrategyId>('balanced');
-  const [customRatios, setCustomRatios] = useState<PillarRatios>({
-    needs: 50,
-    wants: 30,
-    savings: 20,
-  });
-  const [manualBudgetOverrides, setManualBudgetOverrides] = useState<Record<string, number>>({});
-  const [manualOverridesLoaded, setManualOverridesLoaded] = useState(false);
   const [modal, setModal] = useState<ModalType>(null);
   const [savingAction, setSavingAction] = useState<string | null>(null);
   const [selectedPillar, setSelectedPillar] = useState<BudgetPillar>('needs');
@@ -245,107 +226,29 @@ export function BudgetsView({
   const [manualTotalAmount, setManualTotalAmount] = useState(0);
   const [allocationEditor, setAllocationEditor] = useState<AllocationEditorState | null>(null);
   const [activeUsageChartItem, setActiveUsageChartItem] = useState<string | null>(null);
+  const [drilldownCategory, setDrilldownCategory] = useState<UsageChartCategory | null>(null);
   const [categoryToDelete, setCategoryToDelete] = useState<Category | null>(null);
 
-  const manualBudgetStorageKey = `monthly-budget-overrides:${userId}`;
-
-  useEffect(() => {
+  if (previousSavedCycleStartDay !== savedCycleStartDay) {
+    setPreviousSavedCycleStartDay(savedCycleStartDay);
     setCycleStartDay(savedCycleStartDay);
     setSelectedMonth(getCurrentBudgetCycleMonth(savedCycleStartDay, new Date()));
     setCycleSettingsError(null);
-  }, [savedCycleStartDay]);
+  }
 
-  useEffect(() => {
-    try {
-      const savedIncomeSource = getUserStorageItem('budget_income_source', userId);
-      if (
-        savedIncomeSource !== null &&
-        savedIncomeSource !== 'current' &&
-        savedIncomeSource !== 'previous' &&
-        savedIncomeSource !== 'end_of_month_salary'
-      ) {
-        throw new Error('Sumber pemasukan anggaran tersimpan tidak valid.');
-      }
-      const savedSource = (savedIncomeSource ?? 'current') as BudgetIncomeSource;
-      setBudgetIncomeSource(savedSource);
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Gagal membaca sumber pemasukan anggaran.';
-      onToast('error', message);
-    } finally {
-      setCycleSettingsLoaded(true);
-    }
-  }, [onToast, userId]);
-
-  useEffect(() => {
-    if (!cycleSettingsLoaded) return;
-    try {
-      setUserStorageItem('budget_income_source', userId, budgetIncomeSource);
-      window.dispatchEvent(new Event('budget-cycle-settings-changed'));
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Gagal menyimpan sumber pemasukan anggaran.';
-      onToast('error', message);
-    }
-  }, [budgetIncomeSource, cycleSettingsLoaded, onToast, userId]);
-
-  useEffect(() => {
-    try {
-      const key = `budget_rollover_action_${selectedMonth}`;
-      const saved = getUserStorageItem(key, userId);
-      if (saved !== null && saved !== 'rollover' && saved !== 'saved' && saved !== 'ignored') {
-        throw new Error('Pilihan sisa budget siklus lalu tersimpan tidak valid.');
-      }
-      setRolloverState({
-        month: selectedMonth,
-        action: (saved as BudgetRolloverAction | null) ?? null,
-      });
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Gagal membaca alokasi sisa budget.';
-      onToast('error', message);
-      setRolloverState({ month: selectedMonth, action: null });
-    }
-  }, [selectedMonth, onToast, userId]);
-
-  useEffect(() => {
-    if (rolloverState.month !== selectedMonth) return;
-    try {
-      if (rolloverState.action) {
-        setUserStorageItem(
-          `budget_rollover_action_${selectedMonth}`,
-          userId,
-          rolloverState.action
-        );
-      } else {
-        removeUserStorageItem(`budget_rollover_action_${selectedMonth}`, userId);
-      }
-      window.dispatchEvent(new Event('budget-cycle-settings-changed'));
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Gagal menyimpan alokasi sisa budget.';
-      onToast('error', message);
-    }
-  }, [onToast, rolloverState, selectedMonth, userId]);
-
-  useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(manualBudgetStorageKey);
-      setManualBudgetOverrides(parseManualBudgetOverrides(saved));
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Gagal membaca budget manual tersimpan.';
-      onToast('error', message);
-    } finally {
-      setManualOverridesLoaded(true);
-    }
-  }, [manualBudgetStorageKey, onToast]);
-
-  useEffect(() => {
-    if (!manualOverridesLoaded) return;
-    try {
-      window.localStorage.setItem(manualBudgetStorageKey, JSON.stringify(manualBudgetOverrides));
-      window.dispatchEvent(new Event('budget-cycle-settings-changed'));
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Gagal menyimpan budget manual.';
-      onToast('error', message);
-    }
-  }, [manualBudgetStorageKey, manualBudgetOverrides, manualOverridesLoaded, onToast]);
+  const updateManualBudgetOverrides = (
+    update: (current: Record<string, number>) => Record<string, number>
+  ) => {
+    void onSaveBudgetSettings({
+      manualBudgetOverrides: update(manualBudgetOverrides),
+    });
+  };
+  const updateRolloverAction = (action: BudgetRolloverAction) => {
+    const next = { ...budgetRolloverActions };
+    if (action) next[selectedMonth] = action;
+    else delete next[selectedMonth];
+    void onSaveBudgetSettings({ rolloverActions: next });
+  };
 
   const expenseCategories = useMemo(
     () => categories.filter((category) => category.type === 'expense'),
@@ -354,7 +257,7 @@ export function BudgetsView({
   const categoriesByPillar = useMemo(() => {
     const groups: Record<BudgetPillar, Category[]> = { needs: [], wants: [], savings: [] };
     for (const category of expenseCategories) {
-      const pillar = isBudgetPillar(category.pillar) ? category.pillar : 'needs';
+      const pillar = classifyCategoryPillar(category);
       groups[pillar].push(category);
     }
     return groups;
@@ -371,6 +274,12 @@ export function BudgetsView({
   const budgetByCategory = useMemo(
     () => new Map(monthBudgets.map((budget) => [budget.category_id, budget])),
     [monthBudgets]
+  );
+  const paidRecurringBillIds = useMemo(
+    () => new Set(recurringBillPayments
+      .filter((payment) => payment.cycle_key === selectedMonth)
+      .map((payment) => payment.bill_id)),
+    [recurringBillPayments, selectedMonth]
   );
   const cycleRange = useMemo(
     () => getBudgetCycleRange(selectedMonth, cycleStartDay),
@@ -466,8 +375,7 @@ export function BudgetsView({
     manualBudgetOverrides
   );
   const sisaSiklusLalu = totalBudgetSiklusLalu - previousCycleTotalUsed;
-  const rolloverAction =
-    rolloverState.month === selectedMonth ? rolloverState.action : null;
+  const rolloverAction = budgetRolloverActions[selectedMonth] ?? null;
   const rolloverAmount =
     rolloverAction === 'rollover' && sisaSiklusLalu > 0 ? sisaSiklusLalu : 0;
   const totalBudget = getBudgetTotalWithRollover(
@@ -483,7 +391,12 @@ export function BudgetsView({
   const remainingBudget = totalBudget - totalUsed;
   const totalWalletBalance = accounts.reduce((sum, account) => sum + Number(account.balance ?? 0), 0);
   const totalTagihanBelumBayar = recurringBills
-    .filter((bill) => bill.is_active && bill.last_paid_cycle !== selectedMonth)
+    .filter(
+      (bill) =>
+        bill.is_active &&
+        bill.last_paid_cycle !== selectedMonth &&
+        !paidRecurringBillIds.has(bill.id)
+    )
     .reduce((sum, bill) => sum + Number(bill.amount), 0);
   const freeSpendableBudget = remainingBudget - totalTagihanBelumBayar;
   const today = new Date();
@@ -500,7 +413,7 @@ export function BudgetsView({
       : selectedMonth > currentCycleMonth
         ? totalDays
         : 0;
-  const dailySafeLimit = remainingDays > 0 ? Math.max(0, remainingBudget) / remainingDays : 0;
+  const dailySafeLimit = remainingDays > 0 ? Math.max(0, freeSpendableBudget) / remainingDays : 0;
 
   const activeRatios = strategyId === 'custom' ? customRatios : STRATEGIES[strategyId].ratios;
   const ratiosTotal = activeRatios.needs + activeRatios.wants + activeRatios.savings;
@@ -543,7 +456,7 @@ export function BudgetsView({
       .filter(([, amount]) => amount > 0)
       .map(([id, amount]) => {
         const category = id.startsWith('__') ? undefined : categoryById.get(id);
-        const pillar = category && isBudgetPillar(category.pillar) ? category.pillar : 'needs';
+        const pillar = classifyCategoryPillar(category);
         const name = id === '__uncategorized__' ? 'Tanpa Kategori' : category?.name ?? 'Kategori';
         return {
           id,
@@ -583,6 +496,21 @@ export function BudgetsView({
       : []),
   ];
   const selectedUsageChartSegment = usageChartSegments.find((segment) => segment.id === activeUsageChartItem);
+  const openUsageChartDrilldown = (categoryId: string) => {
+    const category = usageChartCategories.find((item) => item.id === categoryId);
+    if (category) setDrilldownCategory(category);
+  };
+  const drilldownTransactions = useMemo(() => {
+    if (!drilldownCategory) return [];
+    return monthlyTransactions.filter(
+      (transaction) =>
+        transaction.type === 'expense' &&
+        !isTransferTransaction(transaction) &&
+        (drilldownCategory.id === '__uncategorized__'
+          ? !transaction.category_id
+          : transaction.category_id === drilldownCategory.id)
+    );
+  }, [drilldownCategory, monthlyTransactions]);
 
   const getPillarTotals = (pillar: BudgetPillar) => {
     const pillarCategories = categoriesByPillar[pillar];
@@ -591,22 +519,17 @@ export function BudgetsView({
       0
     );
     const spent = monthlyTransactions.reduce((sum, transaction) => {
-      const categoryPillar = transaction.category_id
-        ? categoryById.get(transaction.category_id)?.pillar ?? 'needs'
-        : 'needs';
-      if (isTransferTransaction(transaction)) return sum;
+      const category = transaction.category_id
+        ? categoryById.get(transaction.category_id)
+        : undefined;
+      const categoryPillar = category?.pillar ?? 'needs';
+      const isSavings = isSavingsContribution(transaction, category?.pillar);
 
       if (pillar === 'savings') {
-        if (
-          transaction.type === 'expense' &&
-          (categoryPillar === 'savings' ||
-            (!transaction.category_id && /tabungan|saving/i.test(transaction.note ?? '')))
-        ) {
-          return sum + Number(transaction.amount);
-        }
-        return sum;
+        return isSavings ? sum + Number(transaction.amount) : sum;
       }
 
+      if (isTransferTransaction(transaction) || isSavings) return sum;
       return transaction.type === 'expense' && categoryPillar === pillar
         ? sum + Number(transaction.amount)
         : sum;
@@ -659,8 +582,7 @@ export function BudgetsView({
       onToast('error', `Sisa pilar lain belum cukup. Kekurangan ${formatRupiah(plan.remainingAmount)}.`);
       return;
     }
-    setCustomRatios(plan.ratios);
-    setStrategyId('custom');
+    void onSaveBudgetSettings({ customRatios: plan.ratios, strategyId: 'custom' });
     setModal(null);
     onToast('success', `Rasio ${PILLAR_LABELS[selectedPillar]} disesuaikan dari sisa pilar lain.`);
   };
@@ -679,8 +601,10 @@ export function BudgetsView({
 
     const needs = (pillarSpending.needs / totalPillarSpending) * 100;
     const wants = (pillarSpending.wants / totalPillarSpending) * 100;
-    setCustomRatios({ needs, wants, savings: 100 - needs - wants });
-    setStrategyId('custom');
+    void onSaveBudgetSettings({
+      customRatios: { needs, wants, savings: 100 - needs - wants },
+      strategyId: 'custom',
+    });
     setModal(null);
     onToast(
       'success',
@@ -704,7 +628,7 @@ export function BudgetsView({
       return;
     }
 
-    setManualBudgetOverrides((current) => ({
+    updateManualBudgetOverrides((current) => ({
       ...current,
       [selectedMonth]: Math.max(0, newBudget - rolloverAmount),
     }));
@@ -839,12 +763,12 @@ export function BudgetsView({
       onToast('error', 'Total budget harus berupa angka nol atau lebih.');
       return;
     }
-    setManualBudgetOverrides((current) => ({ ...current, [selectedMonth]: manualTotalAmount }));
+    updateManualBudgetOverrides((current) => ({ ...current, [selectedMonth]: manualTotalAmount }));
     setModal(null);
   };
 
   const clearManualTotal = () => {
-    setManualBudgetOverrides((current) => {
+    updateManualBudgetOverrides((current) => {
       const next = { ...current };
       delete next[selectedMonth];
       return next;
@@ -1201,15 +1125,11 @@ export function BudgetsView({
   const handleCustomRatioChange = (pillar: BudgetPillar, value: string) => {
     const parsed = value === '' ? 0 : Number(value);
     if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) return;
-    setCustomRatios((current) => ({ ...current, [pillar]: parsed }));
+    void onSaveBudgetSettings({ customRatios: { ...customRatios, [pillar]: parsed } });
   };
 
   const selectedBudgetCategory = categoryById.get(selectedCategoryId);
-  const selectedBudgetPillar = selectedBudgetCategory
-    ? isBudgetPillar(selectedBudgetCategory.pillar)
-      ? selectedBudgetCategory.pillar
-      : 'needs'
-    : 'needs';
+  const selectedBudgetPillar = classifyCategoryPillar(selectedBudgetCategory);
   const selectedPillarLimit = getPillarTotals(selectedBudgetPillar).limit;
   const allocatedToOtherCategories = categoriesByPillar[selectedBudgetPillar]
     .filter((category) => category.id !== selectedCategoryId)
@@ -1247,12 +1167,12 @@ export function BudgetsView({
     activeRatios[selectedPillar] > 0
       ? Math.ceil(overageTotals.spent / (activeRatios[selectedPillar] / 100))
       : null;
-  const cycleRangeLabel = formatCycleRangeLabel(cycleRange.startDate, cycleRange.endDate);
+  const cycleRangeLabel = formatCycleRangeLabel(cycleRange);
   const handleCycleStartDayChange = (nextDay: BudgetCycleStartDay) => {
     setCycleStartDay(nextDay);
     setCycleSettingsError(null);
     if (nextDay !== 1 && budgetIncomeSource === 'end_of_month_salary') {
-      setBudgetIncomeSource('current');
+      void onSaveBudgetSettings({ budgetIncomeSource: 'current' });
     }
   };
   const handleSaveCycleStartDay = async () => {
@@ -1409,7 +1329,7 @@ export function BudgetsView({
                           value={source}
                           checked={budgetIncomeSource === source}
                           onChange={() => {
-                            setBudgetIncomeSource(source);
+                            void onSaveBudgetSettings({ budgetIncomeSource: source });
                             if (source === 'end_of_month_salary') setCycleStartDay(1);
                           }}
                           className="accent-emerald-500"
@@ -1441,7 +1361,9 @@ export function BudgetsView({
             </span>
             <select
               value={strategyId}
-              onChange={(event) => setStrategyId(event.target.value as StrategyId)}
+              onChange={(event) =>
+                void onSaveBudgetSettings({ strategyId: event.target.value as BudgetStrategyId })
+              }
               className="h-10 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 pr-9 text-sm font-semibold text-slate-100"
             >
               <option value="balanced">{STRATEGIES.balanced.label}</option>
@@ -1488,7 +1410,7 @@ export function BudgetsView({
             {rolloverAction === 'ignored' ? (
               <button
                 type="button"
-                onClick={() => setRolloverState({ month: selectedMonth, action: null })}
+                onClick={() => updateRolloverAction(null)}
                 className="self-start rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-300 transition hover:bg-white/[0.06] hover:text-white sm:self-auto"
               >
                 Ubah
@@ -1504,7 +1426,7 @@ export function BudgetsView({
               <button
                 type="button"
                 aria-pressed={rolloverAction === 'rollover'}
-                onClick={() => setRolloverState({ month: selectedMonth, action: 'rollover' })}
+                onClick={() => updateRolloverAction('rollover')}
                 className={`rounded-lg border px-3 py-2 text-xs font-semibold transition ${
                   rolloverAction === 'rollover'
                     ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
@@ -1516,7 +1438,7 @@ export function BudgetsView({
               <button
                 type="button"
                 aria-pressed={rolloverAction === 'saved'}
-                onClick={() => setRolloverState({ month: selectedMonth, action: 'saved' })}
+                onClick={() => updateRolloverAction('saved')}
                 className={`rounded-lg border px-3 py-2 text-xs font-semibold transition ${
                   rolloverAction === 'saved'
                     ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
@@ -1528,7 +1450,7 @@ export function BudgetsView({
               <button
                 type="button"
                 aria-pressed={false}
-                onClick={() => setRolloverState({ month: selectedMonth, action: 'ignored' })}
+                onClick={() => updateRolloverAction('ignored')}
                 className="rounded-lg border border-white/[0.08] bg-slate-900/50 px-3 py-2 text-xs font-semibold text-slate-300 transition hover:bg-slate-700"
               >
                 Biarkan di Dompet
@@ -1629,6 +1551,7 @@ export function BudgetsView({
         accounts={accounts}
         categories={categories}
         bills={recurringBills}
+        payments={recurringBillPayments}
         cycleKey={selectedMonth}
         onRefresh={onRefresh}
         onToast={onToast}
@@ -1692,7 +1615,16 @@ export function BudgetsView({
                           aria-pressed={activeUsageChartItem === segment.id}
                           onMouseEnter={() => setActiveUsageChartItem(segment.id)}
                           onFocus={() => setActiveUsageChartItem(segment.id)}
-                          onClick={() => setActiveUsageChartItem(segment.id)}
+                          onClick={() => {
+                            setActiveUsageChartItem(segment.id);
+                            openUsageChartDrilldown(segment.id);
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault();
+                              openUsageChartDrilldown(segment.id);
+                            }
+                          }}
                           className="cursor-pointer outline-none focus:stroke-white"
                         />
                       );
@@ -1719,6 +1651,15 @@ export function BudgetsView({
                   <p className="mt-1 text-xs text-slate-400">
                     {selectedUsageChartSegment.percent.toFixed(1)}% dari 100% Budget
                   </p>
+                  {!selectedUsageChartSegment.isRemaining && (
+                    <button
+                      type="button"
+                      onClick={() => openUsageChartDrilldown(selectedUsageChartSegment.id)}
+                      className="mt-2 text-xs font-semibold text-emerald-400 hover:text-emerald-300"
+                    >
+                      Lihat transaksi
+                    </button>
+                  )}
                 </>
               ) : (
                 <p className="text-xs text-slate-400">
@@ -1748,17 +1689,28 @@ export function BudgetsView({
               aria-label="Proporsi penggunaan budget berdasarkan kategori"
             >
               {usageChartSegments.map((segment) => (
-                <div
+                <button
                   key={segment.id}
+                  type="button"
+                  disabled={segment.isRemaining}
                   title={`${segment.label}: ${segment.percent.toFixed(1)}%`}
-                  className="h-full transition-opacity"
+                  aria-label={
+                    segment.isRemaining
+                      ? segment.label
+                      : `Buka transaksi kategori ${segment.label}`
+                  }
+                  className="h-full transition-opacity disabled:cursor-default"
                   style={{
                     width: `${usageChartScale > 0 ? (segment.percent / usageChartScale) * 100 : 0}%`,
                     backgroundColor: segment.color,
                     opacity: activeUsageChartItem && activeUsageChartItem !== segment.id ? 0.45 : 1,
                   }}
                   onMouseEnter={() => setActiveUsageChartItem(segment.id)}
-                  onClick={() => setActiveUsageChartItem(segment.id)}
+                  onFocus={() => setActiveUsageChartItem(segment.id)}
+                  onClick={() => {
+                    setActiveUsageChartItem(segment.id);
+                    if (!segment.isRemaining) openUsageChartDrilldown(segment.id);
+                  }}
                 />
               ))}
             </div>
@@ -1769,7 +1721,10 @@ export function BudgetsView({
                   type="button"
                   onMouseEnter={() => setActiveUsageChartItem(category.id)}
                   onFocus={() => setActiveUsageChartItem(category.id)}
-                  onClick={() => setActiveUsageChartItem(category.id)}
+                  onClick={() => {
+                    setActiveUsageChartItem(category.id);
+                    openUsageChartDrilldown(category.id);
+                  }}
                   className={`grid w-full grid-cols-[10px_minmax(0,1fr)_auto] items-center gap-2 rounded-lg px-2 py-1.5 text-left transition ${
                     activeUsageChartItem === category.id ? 'bg-slate-700/70' : 'hover:bg-slate-700/40'
                   }`}
@@ -2234,6 +2189,16 @@ export function BudgetsView({
             </div>
           </form>
         </div>
+      )}
+      {drilldownCategory && (
+        <TransactionsDrilldownDialog
+          title={`Transaksi · ${drilldownCategory.name}`}
+          subtitle={`${formatMonthLabel(selectedMonth)} · Pengeluaran`}
+          transactions={drilldownTransactions}
+          accounts={accounts}
+          categories={categories}
+          onClose={() => setDrilldownCategory(null)}
+        />
       )}
       {categoryToDelete && (
         <ConfirmDialog

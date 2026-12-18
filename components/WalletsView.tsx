@@ -21,11 +21,13 @@ import {
   QUICK_PICK_ACCOUNTS,
   formatRupiah,
   formatNumberInput,
+  getErrorMessage,
   parseNumberInput,
 } from '@/lib/format';
 import {
   getBudgetCycleRange,
   getCurrentBudgetCycleMonth,
+  getSavingsGoalDisplayNote,
   isTransferTransaction,
   type BudgetCycleStartDay,
 } from '@/lib/transactionUtils';
@@ -41,14 +43,6 @@ interface WalletsViewProps {
   onAddTransactionWithAccount?: (accountId: string, type: TransactionType) => void;
   onRefresh: () => Promise<void>;
   onToast: (type: 'success' | 'error', text: string) => void;
-}
-
-function getErrorMessage(error: unknown, fallback: string): string {
-  if (typeof error === 'object' && error !== null && 'message' in error) {
-    const message = error.message;
-    if (typeof message === 'string') return message;
-  }
-  return fallback;
 }
 
 export function WalletsView({
@@ -207,6 +201,9 @@ export function WalletsView({
             name: accName.trim(),
             type: accType,
             initial_balance: initBal,
+            balance:
+              Number(editingAccount.balance ?? 0) +
+              (initBal - Number(editingAccount.initial_balance ?? 0)),
             include_in_budget: includeInBudget,
           })
           .eq('id', editingAccount.id)
@@ -280,8 +277,8 @@ export function WalletsView({
       {/* Header & Tambah Baru */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-800">Dompet</h1>
-          <p className="text-sm text-slate-500 mt-0.5">
+          <h1 className="text-2xl font-bold text-slate-100">Dompet</h1>
+          <p className="text-sm text-slate-400 mt-0.5">
             Atur semua sumber uangmu dan alokasi likuiditas rumah tangga.
           </p>
         </div>
@@ -383,15 +380,15 @@ export function WalletsView({
           return (
             <div key={type} className="space-y-3">
               {/* Header Grup dengan Total Saldo di Pojok Kanan */}
-              <div className="flex items-center justify-between border-b border-slate-200 pb-2 px-1">
+              <div className="flex items-center justify-between border-b border-slate-700 pb-2 px-1">
                 <div className="flex items-center gap-2.5">
                   <span className={`p-1.5 rounded-lg ${meta.iconBg}`}>
                     {renderIcon(type, 'w-4 h-4')}
                   </span>
                   <div>
                     <div className="flex items-center gap-2">
-                      <h2 className="font-bold text-slate-800 text-base">{meta.groupTitle}</h2>
-                      <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">
+                      <h2 className="font-bold text-slate-100 text-base">{meta.groupTitle}</h2>
+                      <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-slate-600 text-slate-300">
                         {accList.length}
                       </span>
                     </div>
@@ -399,7 +396,7 @@ export function WalletsView({
                 </div>
 
                 <div className="text-right">
-                  <span className="whitespace-nowrap text-base font-bold tabular-nums text-slate-900">
+                  <span className="whitespace-nowrap text-base font-bold tabular-nums text-slate-100">
                     {formatRupiah(groupTotal)}
                   </span>
                 </div>
@@ -407,14 +404,14 @@ export function WalletsView({
 
               {/* Grid Kartu Akun per Golongan */}
               {accList.length === 0 ? (
-                <div className="bg-slate-50 border border-dashed border-slate-200 rounded-2xl p-6 text-center">
-                  <p className="text-sm font-medium text-slate-500">
+                <div className="bg-slate-900 border border-dashed border-slate-700 rounded-2xl p-6 text-center">
+                  <p className="text-sm font-medium text-slate-400">
                     Belum ada akun di kategori {meta.groupTitle.toLowerCase()}.
                   </p>
                   <button
                     type="button"
                     onClick={() => openAddModal(type)}
-                    className="mt-2 text-xs font-semibold text-emerald-600 hover:text-emerald-700 cursor-pointer"
+                    className="mt-2 text-xs font-semibold text-emerald-400 hover:text-emerald-300 cursor-pointer"
                   >
                     + Tambah {meta.label} Sekarang
                   </button>
@@ -424,7 +421,7 @@ export function WalletsView({
                   {accList.map((acc) => (
                     <div
                       key={acc.id}
-                      className="group flex min-w-0 flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:shadow-md"
+                      className="group flex min-w-0 flex-col justify-between rounded-2xl border border-slate-700 bg-slate-800 p-5 shadow-sm transition hover:shadow-md"
                     >
                       <button
                         type="button"
@@ -438,13 +435,13 @@ export function WalletsView({
                               {renderIcon(acc.type, 'w-5 h-5')}
                             </div>
                             <div className="min-w-0">
-                              <h3 className="font-bold text-slate-800 text-base truncate">
+                              <h3 className="font-bold text-slate-100 text-base truncate">
                                 {acc.name}
                               </h3>
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <p className="text-[11px] text-slate-400 capitalize">{acc.type}</p>
                                 {acc.include_in_budget === false && (
-                                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                                  <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
                                     Dompet Non-Harian
                                   </span>
                                 )}
@@ -459,13 +456,13 @@ export function WalletsView({
                           </span>
                         </div>
 
-                        <div className="mt-4 flex min-w-0 items-baseline justify-between gap-2 border-t border-slate-100 pt-3">
+                        <div className="mt-4 flex min-w-0 items-baseline justify-between gap-2 border-t border-slate-700 pt-3">
                           <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider text-slate-400 sm:text-xs">
                             SALDO AKTIF
                           </span>
                           <span
                             className={`whitespace-nowrap text-base font-bold tabular-nums sm:text-lg ${
-                              Number(acc.balance ?? 0) < 0 ? 'text-red-600' : 'text-slate-900'
+                              Number(acc.balance ?? 0) < 0 ? 'text-rose-400' : 'text-slate-100'
                             }`}
                           >
                             {formatRupiah(Number(acc.balance ?? 0))}
@@ -474,12 +471,12 @@ export function WalletsView({
                       </button>
 
                       {/* Aksi edit dan hapus tetap tersedia di kartu */}
-                      <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+                      <div className="mt-4 pt-3 border-t border-slate-700 flex items-center justify-between gap-2">
                         <div className="ml-auto flex items-center gap-1">
                           <button
                             type="button"
                             onClick={() => openEditModal(acc)}
-                            className="p-1.5 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition cursor-pointer"
+                            className="p-1.5 text-slate-400 hover:text-emerald-300 hover:bg-emerald-500/10 rounded-lg transition cursor-pointer"
                             title="Edit Dompet"
                           >
                             <Pencil className="w-3.5 h-3.5" />
@@ -488,7 +485,7 @@ export function WalletsView({
                             type="button"
                             disabled={deletingId === acc.id}
                             onClick={() => setAccountToDelete(acc)}
-                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition disabled:opacity-50 cursor-pointer"
+                            className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition disabled:opacity-50 cursor-pointer"
                             title="Hapus Dompet"
                           >
                             {deletingId === acc.id ? (
@@ -503,27 +500,27 @@ export function WalletsView({
                   ))}
                 </div>
               )}
-              {accountToDelete && (
-                <ConfirmDialog
-                  title="Hapus Dompet"
-                  message={`Hapus dompet "${accountToDelete.name}"? Pastikan tidak ada transaksi yang terhubung dengan dompet ini.`}
-                  isBusy={deletingId === accountToDelete.id}
-                  onCancel={() => setAccountToDelete(null)}
-                  onConfirm={async () => {
-                    await handleDeleteAccount(accountToDelete);
-                    setAccountToDelete(null);
-                  }}
-                />
-              )}
             </div>
           );
         })}
+        {accountToDelete && (
+          <ConfirmDialog
+            title="Hapus Dompet"
+            message={`Hapus dompet "${accountToDelete.name}"? Pastikan tidak ada transaksi yang terhubung dengan dompet ini.`}
+            isBusy={deletingId === accountToDelete.id}
+            onCancel={() => setAccountToDelete(null)}
+            onConfirm={async () => {
+              await handleDeleteAccount(accountToDelete);
+              setAccountToDelete(null);
+            }}
+          />
+        )}
       </div>
 
       {/* Catatan Edukasi Rumah Tangga */}
-      <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 sm:p-5 flex items-start gap-3">
-        <Info className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-        <div className="text-xs text-emerald-900 leading-relaxed space-y-1">
+      <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-4 sm:p-5 flex items-start gap-3">
+        <Info className="w-5 h-5 text-emerald-300 shrink-0 mt-0.5" />
+        <div className="text-xs text-emerald-300 leading-relaxed space-y-1">
           <p className="font-bold">Tips Diversifikasi Keuangan Rumah Tangga:</p>
           <p>
             Pisahkan rekening tabungan utama/gaji dari dompet digital (e-wallet) agar pengeluaran konsumtif harian tidak menggerus dana darurat. Simpan dana darurat di rekening bank likuid sebesar 3 hingga 6 kali pengeluaran bulanan.
@@ -535,26 +532,26 @@ export function WalletsView({
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] bg-black/60 backdrop-blur-sm">
           <div
-            className={`w-full max-w-lg max-h-[88dvh] flex flex-col overflow-hidden rounded-2xl bg-white shadow-2xl border border-slate-200 ${
+            className={`w-full max-w-lg max-h-[88dvh] flex flex-col overflow-hidden rounded-2xl bg-slate-800 shadow-2xl border border-slate-700 ${
               isWalletModalClosing
                 ? 'animate-[modalOut_160ms_ease-out_both]'
                 : 'animate-[modalIn_0.22s_var(--ease-spring)_both]'
             }`}
           >
             {/* Modal Header */}
-            <div className="shrink-0 flex items-center justify-between px-5 py-4 border-b border-slate-800 bg-slate-50/50">
+            <div className="shrink-0 flex items-center justify-between px-5 py-4 border-b border-slate-800 bg-slate-900/50">
               <div>
-                <h3 className="font-bold text-lg text-slate-800">
+                <h3 className="font-bold text-lg text-slate-100">
                   {editingAccount ? 'Edit Akun Dompet' : 'Akun Baru'}
                 </h3>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-400">
                   Tambahkan rekening bank, dompet digital, atau uang tunai keluarga.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={closeWalletModal}
-                className="p-2 text-slate-400 hover:text-slate-600 rounded-xl hover:bg-slate-100 cursor-pointer"
+                className="p-2 text-slate-400 hover:text-slate-200 rounded-xl hover:bg-slate-700 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -564,7 +561,7 @@ export function WalletsView({
               <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4 overscroll-contain">
               {/* TIPE AKUN (Button Grid seperti di gambar) */}
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
                   TIPE AKUN
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -585,7 +582,7 @@ export function WalletsView({
                         className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-bold transition cursor-pointer ${
                           isSelected
                             ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm ring-2 ring-emerald-600/20'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                            : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
                         }`}
                       >
                         {renderIcon(type, 'w-4 h-4')}
@@ -599,12 +596,12 @@ export function WalletsView({
               {/* PILIH CEPAT SESUAI KATEGORI (seperti di gambar) */}
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
                     PILIH CEPAT ({ACCOUNT_TYPE_META[accType].groupTitle})
                   </label>
                   <span className="text-[11px] text-slate-400">Klik untuk isi otomatis</span>
                 </div>
-                <div className="flex flex-wrap gap-1.5 p-2 bg-slate-50 rounded-2xl border border-slate-200 max-h-32 overflow-y-auto">
+                <div className="flex flex-wrap gap-1.5 p-2 bg-slate-900 rounded-2xl border border-slate-700 max-h-32 overflow-y-auto">
                   {QUICK_PICK_ACCOUNTS[accType]?.map((name) => {
                     const isPicked = accName === name;
                     return (
@@ -615,7 +612,7 @@ export function WalletsView({
                         className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
                           isPicked
                             ? 'bg-emerald-600 text-white shadow-sm'
-                            : 'bg-white text-slate-700 border border-slate-200 hover:border-emerald-400 hover:text-emerald-700'
+                            : 'bg-slate-800 text-slate-300 border border-slate-700 hover:border-emerald-400 hover:text-emerald-300'
                         }`}
                       >
                         {name}
@@ -627,7 +624,7 @@ export function WalletsView({
 
               {/* NAMA AKUN */}
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5">
                   NAMA AKUN
                 </label>
                 <input
@@ -636,17 +633,17 @@ export function WalletsView({
                   value={accName}
                   onChange={(e) => setAccName(e.target.value)}
                   placeholder="Contoh: BCA Utama, GoPay Harian, Dompet Tunai"
-                  className="w-full px-4 py-2.5 border border-slate-300 rounded-xl text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  className="w-full px-4 py-2.5 border border-slate-600 rounded-xl text-slate-100 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
 
               {/* SALDO AWAL */}
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5">
                   SALDO AWAL
                 </label>
                 <div className="relative">
-                  <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 select-none text-sm font-semibold text-slate-500">
+                  <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 select-none text-sm font-semibold text-slate-400">
                     Rp
                   </span>
                   <input
@@ -659,34 +656,34 @@ export function WalletsView({
                       setAccBalanceInput(normalized ? formatNumberInput(normalized) : '');
                     }}
                     required
-                    className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-10 pr-3.5 font-medium text-slate-800 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    className="w-full rounded-xl border border-slate-600 bg-slate-800 py-2.5 pl-10 pr-3.5 font-medium text-slate-100 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
                 <p className="text-[11px] text-slate-400 mt-1">
                   Masukkan saldo awal dompet/rekening. Saldo saat ini akan otomatis menyesuaikan dengan seluruh riwayat transaksi.
                 </p>
                 {editingAccount && (
-                  <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs font-semibold text-slate-600">
+                  <div className="mt-3 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-xs font-semibold text-slate-400">
                     Saldo Saat Ini (Hasil Kalkulasi Transaksi):{' '}
-                    <span className="text-slate-800">
+                    <span className="text-slate-100">
                       {formatRupiah(Number(editingAccount.balance ?? 0))}
                     </span>
                   </div>
                 )}
               </div>
 
-              <label className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <label className="flex items-start gap-3 rounded-xl border border-slate-700 bg-slate-900 p-4">
                 <input
                   type="checkbox"
                   checked={includeInBudget}
                   onChange={(event) => setIncludeInBudget(event.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  className="mt-0.5 h-4 w-4 rounded border-slate-600 text-emerald-400 focus:ring-emerald-500"
                 />
                 <span>
-                  <span className="block text-sm font-semibold text-slate-800">
+                  <span className="block text-sm font-semibold text-slate-100">
                     Masuk Hitungan Budget Harian (Dompet Operasional)
                   </span>
-                  <span className="mt-1 block text-xs leading-relaxed text-slate-500">
+                  <span className="mt-1 block text-xs leading-relaxed text-slate-400">
                     Jika dimatikan, dompet ini diperlakukan sebagai rekening non-harian.
                     Transfer dari dompet harian ke dompet ini akan mengurangi Sisa Budget
                     Bisa Dipakai tanpa dicatat sebagai tabungan.
@@ -696,20 +693,20 @@ export function WalletsView({
 
               {/* MATA UANG (Pilihan baku IDR) */}
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5">
                   MATA UANG
                 </label>
-                <div className="px-4 py-2.5 border border-slate-200 bg-slate-50 rounded-xl text-xs font-semibold text-slate-600 flex items-center justify-between">
+                <div className="px-4 py-2.5 border border-slate-700 bg-slate-900 rounded-xl text-xs font-semibold text-slate-400 flex items-center justify-between">
                   <span>IDR - Rupiah Indonesia</span>
-                  <span className="text-[10px] text-emerald-700 font-bold bg-emerald-100 px-2 py-0.5 rounded">
+                  <span className="text-[10px] text-emerald-300 font-bold bg-emerald-500/15 px-2 py-0.5 rounded">
                     Default
                   </span>
                 </div>
               </div>
 
               {/* Info Rumah Tangga per Jenis Dompet */}
-              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-600">
-                <span className="font-bold text-slate-800">Fungsi Finansial: </span>
+              <div className="p-3 bg-slate-900 rounded-xl border border-slate-700 text-xs text-slate-400">
+                <span className="font-bold text-slate-100">Fungsi Finansial: </span>
                 {ACCOUNT_TYPE_META[accType].householdRole}
               </div>
 
@@ -718,7 +715,7 @@ export function WalletsView({
                 <button
                   type="button"
                   onClick={closeWalletModal}
-                  className="px-5 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition cursor-pointer"
+                  className="px-5 py-2.5 text-sm font-semibold text-slate-400 hover:bg-slate-700 rounded-xl transition cursor-pointer"
                 >
                   Batal
                 </button>
@@ -794,7 +791,8 @@ export function WalletsView({
                     const transactionLabel =
                       transaction.type === 'transfer'
                         ? 'Transfer'
-                        : transaction.note || (isIncoming ? 'Pemasukan' : 'Pengeluaran');
+                        : getSavingsGoalDisplayNote(transaction.note) ||
+                          (isIncoming ? 'Pemasukan' : 'Pengeluaran');
 
                     return (
                       <div
@@ -837,7 +835,7 @@ export function WalletsView({
                   onAddTransactionWithAccount?.(selectedAccountModal.id, 'expense');
                   setSelectedAccountModal(null);
                 }}
-                className="flex items-center justify-center gap-2 rounded-xl bg-white px-4 py-3 text-sm font-bold text-slate-900 hover:bg-slate-100"
+                className="flex items-center justify-center gap-2 rounded-xl bg-slate-800 px-4 py-3 text-sm font-bold text-slate-100 hover:bg-slate-700"
               >
                 <Plus className="h-4 w-4" />
                 Tambah Transaksi
@@ -862,7 +860,7 @@ export function WalletsView({
                     setSelectedAccountModal(null);
                     setAccountToDelete(account);
                   }}
-                  className="flex items-center justify-center gap-2 rounded-xl border border-rose-300 px-4 py-3 text-sm font-semibold text-rose-400 hover:bg-rose-500/10 disabled:opacity-50"
+                  className="flex items-center justify-center gap-2 rounded-xl border border-rose-500/30 px-4 py-3 text-sm font-semibold text-rose-400 hover:bg-rose-500/10 disabled:opacity-50"
                 >
                   {deletingId === selectedAccountModal.id ? (
                     <Loader2 className="h-4 w-4 animate-spin" />

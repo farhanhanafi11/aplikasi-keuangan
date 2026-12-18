@@ -1,4 +1,11 @@
-import type { Account, Transaction } from '@/types/finance';
+import type {
+  Account,
+  BudgetPillar,
+  Category,
+  Debt,
+  HouseholdAsset,
+  Transaction,
+} from '@/types/finance';
 
 export function isAccountIncludedInBudget(
   account: Pick<Account, 'include_in_budget'> | undefined
@@ -8,6 +15,90 @@ export function isAccountIncludedInBudget(
 
 export type BudgetIncomeSource = 'current' | 'previous' | 'end_of_month_salary';
 export type BudgetRolloverAction = 'rollover' | 'saved' | 'ignored' | null;
+
+const NEEDS_CATEGORY_ICONS = new Set([
+  'utensils',
+  'car',
+  'zap',
+  'heart',
+  'home',
+  'graduation-cap',
+  'smartphone',
+]);
+
+export function classifyCategoryPillar(category?: Category | null): BudgetPillar {
+  if (
+    category?.pillar === 'needs' ||
+    category?.pillar === 'wants' ||
+    category?.pillar === 'savings'
+  ) {
+    return category.pillar;
+  }
+
+  const name = category?.name.toLocaleLowerCase('id-ID') ?? '';
+  if (/tabung|saving|investasi|dana darurat/.test(name)) return 'savings';
+  if (
+    /makan|minum|transport|tagihan|utilitas|listrik|air|internet|pulsa|kesehatan|obat|rumah|sewa|kos|pendidikan|edukasi|sekolah|belanja harian|sembako|dapur|bensin/.test(
+      name
+    ) ||
+    (category?.icon !== null &&
+      category?.icon !== undefined &&
+      NEEDS_CATEGORY_ICONS.has(category.icon))
+  ) {
+    return 'needs';
+  }
+  return 'wants';
+}
+
+export interface NetWorthSummary {
+  accountBalance: number;
+  householdAssetValue: number;
+  manualLiabilitiesExcluded: number;
+  receivables: number;
+  payables: number;
+  totalAssets: number;
+  totalLiabilities: number;
+  netWorth: number;
+}
+
+export function getNetWorthSummary(
+  accounts: readonly Account[],
+  householdAssets: readonly HouseholdAsset[],
+  debts: readonly Debt[]
+): NetWorthSummary {
+  const accountBalance = accounts.reduce(
+    (sum, account) => sum + Number(account.balance ?? 0),
+    0
+  );
+  const householdAssetValue = householdAssets
+    .filter((asset) => asset.asset_class !== 'liability')
+    .reduce((sum, asset) => sum + Number(asset.current_value ?? 0), 0);
+  const manualLiabilitiesExcluded = householdAssets
+    .filter((asset) => asset.asset_class === 'liability')
+    .reduce((sum, asset) => sum + Number(asset.current_value ?? 0), 0);
+  const activeDebts = debts.filter((debt) => debt.status === 'active');
+  const getRemaining = (debt: Debt) =>
+    Math.max(0, Number(debt.total_amount) - Number(debt.paid_amount));
+  const receivables = activeDebts
+    .filter((debt) => debt.type === 'receivable')
+    .reduce((sum, debt) => sum + getRemaining(debt), 0);
+  const payables = activeDebts
+    .filter((debt) => debt.type === 'payable')
+    .reduce((sum, debt) => sum + getRemaining(debt), 0);
+  const totalAssets = accountBalance + householdAssetValue + receivables;
+  const totalLiabilities = payables;
+
+  return {
+    accountBalance,
+    householdAssetValue,
+    manualLiabilitiesExcluded,
+    receivables,
+    payables,
+    totalAssets,
+    totalLiabilities,
+    netWorth: totalAssets - totalLiabilities,
+  };
+}
 
 export function getBudgetIncomeForSource(
   source: BudgetIncomeSource,
@@ -160,6 +251,49 @@ export function isTransferTransaction(
   return (
     transaction.type === 'transfer' ||
     (transaction.note ?? '').trim().toLocaleLowerCase('id-ID').startsWith('[transfer')
+  );
+}
+
+const SAVINGS_GOAL_REFERENCE = /\[savings_goal:([^\]]+)\]/i;
+
+export function getSavingsGoalIdFromNote(note: string | null | undefined): string | null {
+  return note?.match(SAVINGS_GOAL_REFERENCE)?.[1] ?? null;
+}
+
+export function getSavingsGoalDisplayNote(note: string | null | undefined): string {
+  return note?.replace(/\s*\[savings_goal:[^\]]+\]/gi, '').trim() ?? '';
+}
+
+export function addSavingsGoalReference(note: string, goalId: string): string {
+  const readableNote = getSavingsGoalDisplayNote(note);
+  return `${readableNote || 'Setoran Tabungan'} [savings_goal:${goalId}]`;
+}
+
+export function isSavingsContribution(
+  transaction: Pick<Transaction, 'type' | 'note' | 'category_id'>,
+  categoryPillar?: BudgetPillar | null
+): boolean {
+  const note = transaction.note?.trim() ?? '';
+  const hasGoalReference = getSavingsGoalIdFromNote(note) !== null;
+
+  if (transaction.type === 'transfer') {
+    return hasGoalReference || /^(tabungan:|setoran tabungan:)/i.test(note);
+  }
+  if (transaction.type !== 'expense') return false;
+
+  return (
+    categoryPillar === 'savings' ||
+    (!transaction.category_id && (hasGoalReference || /tabungan|saving/i.test(note)))
+  );
+}
+
+export function isSavingsGoalTransaction(
+  transaction: { note?: string | null }
+): boolean {
+  const note = transaction.note?.trim() ?? '';
+  return (
+    getSavingsGoalIdFromNote(note) !== null ||
+    /^(?:setoran\s+)?tabungan:/i.test(note)
   );
 }
 

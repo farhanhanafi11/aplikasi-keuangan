@@ -11,8 +11,8 @@ import {
   X,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { formatRupiah } from '@/lib/format';
-import type { Account, Category, RecurringBill } from '@/types/finance';
+import { formatRupiah, getErrorMessage, getTodayDate } from '@/lib/format';
+import type { Account, Category, RecurringBill, RecurringBillPayment } from '@/types/finance';
 import { ConfirmDialog } from './ConfirmDialog';
 import { RupiahInput } from './RupiahInput';
 
@@ -21,17 +21,10 @@ interface RecurringBillsPanelProps {
   accounts: Account[];
   categories: Category[];
   bills: RecurringBill[];
+  payments: RecurringBillPayment[];
   cycleKey: string;
   onRefresh: () => Promise<void>;
   onToast: (type: 'success' | 'error', text: string) => void;
-}
-
-function getErrorMessage(error: unknown, fallback: string): string {
-  if (typeof error === 'object' && error !== null && 'message' in error) {
-    const message = error.message;
-    if (typeof message === 'string') return message;
-  }
-  return fallback;
 }
 
 const darkRupiahInputClass =
@@ -42,6 +35,7 @@ export function RecurringBillsPanel({
   accounts,
   categories,
   bills,
+  payments,
   cycleKey,
   onRefresh,
   onToast,
@@ -62,8 +56,15 @@ export function RecurringBillsPanel({
   const categoryById = new Map(categories.map((category) => [category.id, category]));
   const accountById = new Map(accounts.map((account) => [account.id, account]));
   const activeBills = bills.filter((bill) => bill.is_active);
+  const paidBillIds = new Set(
+    payments
+      .filter((payment) => payment.cycle_key === cycleKey)
+      .map((payment) => payment.bill_id)
+  );
+  const isBillPaid = (bill: RecurringBill) =>
+    paidBillIds.has(bill.id) || bill.last_paid_cycle === cycleKey;
   const totalTagihanBelumBayar = activeBills
-    .filter((bill) => bill.last_paid_cycle !== cycleKey)
+    .filter((bill) => !isBillPaid(bill))
     .reduce((sum, bill) => sum + Number(bill.amount), 0);
 
   const openNewBillModal = () => {
@@ -140,13 +141,13 @@ export function RecurringBillsPanel({
   };
 
   const handlePayBill = async (bill: RecurringBill) => {
-    if (!bill.is_active || bill.last_paid_cycle === cycleKey) return;
+    if (!bill.is_active || isBillPaid(bill)) return;
     setPayingBillId(bill.id);
     try {
       const { error } = await supabase.rpc('pay_recurring_bill', {
         p_bill_id: bill.id,
         p_cycle_key: cycleKey,
-        p_paid_at: new Date().toISOString(),
+        p_paid_date: getTodayDate(),
       });
       if (error) throw error;
       await onRefresh();
@@ -214,7 +215,7 @@ export function RecurringBillsPanel({
               .slice()
               .sort((first, second) => first.due_day - second.due_day)
               .map((bill) => {
-                const isPaid = bill.last_paid_cycle === cycleKey;
+                const isPaid = isBillPaid(bill);
                 const category = bill.category_id ? categoryById.get(bill.category_id) : undefined;
                 const account = bill.account_id ? accountById.get(bill.account_id) : undefined;
                 const isBusy = payingBillId === bill.id;
