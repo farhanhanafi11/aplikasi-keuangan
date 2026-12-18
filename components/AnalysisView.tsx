@@ -38,6 +38,7 @@ import {
   getBudgetCycleRange,
   getCurrentBudgetCycleMonth,
   getNetWorthSummary,
+  isSavingsContribution,
   isTransferTransaction,
   shiftMonth,
 } from '@/lib/transactionUtils';
@@ -158,11 +159,17 @@ export function AnalysisView({
   );
   const analysis = (() => {
     const recordedCycleKeys = transactions
-      .filter(
-        (transaction) =>
-          !isTransferTransaction(transaction) &&
-          (transaction.type === 'income' || transaction.type === 'expense')
-      )
+      .filter((transaction) => {
+        const category = transaction.category_id
+          ? categoryById.get(transaction.category_id)
+          : undefined;
+        return (
+          transaction.type === 'income' ||
+          transaction.type === 'expense' ||
+          (transaction.type === 'transfer' &&
+            isSavingsContribution(transaction, classifyCategoryPillar(category)))
+        );
+      })
       .map((transaction) =>
         getCurrentBudgetCycleMonth(
           cycleStartDay,
@@ -188,8 +195,6 @@ export function AnalysisView({
     }
     allCycles.reverse();
     for (const transaction of transactions) {
-      if (isTransferTransaction(transaction)) continue;
-      if (transaction.type !== 'income' && transaction.type !== 'expense') continue;
       const transactionDate = transaction.date.slice(0, 10);
       const cycle = allCycles.find(
         (candidate) =>
@@ -199,26 +204,47 @@ export function AnalysisView({
       if (!cycle) continue;
 
       const amount = Number(transaction.amount);
+      if (transaction.type === 'transfer' || isTransferTransaction(transaction)) {
+        const category = transaction.category_id
+          ? categoryById.get(transaction.category_id)
+          : undefined;
+        if (
+          isSavingsContribution(
+            transaction,
+            classifyCategoryPillar(category)
+          )
+        ) {
+          cycle.transactionCount += 1;
+          cycle.savingsExpense += amount;
+        }
+        continue;
+      }
+      if (transaction.type !== 'income' && transaction.type !== 'expense') continue;
+
       cycle.transactionCount += 1;
       if (transaction.type === 'income') {
         cycle.income += amount;
       } else {
+        const category =
+          transaction.category_id === null
+            ? undefined
+            : categoryById.get(transaction.category_id);
+        const pillar = classifyCategoryPillar(category);
+        if (isSavingsContribution(transaction, pillar)) {
+          cycle.savingsExpense += amount;
+          continue;
+        }
+
         cycle.expense += amount;
         const categoryId = transaction.category_id ?? '__uncategorized__';
         cycle.categoryTotals.set(
           categoryId,
           (cycle.categoryTotals.get(categoryId) ?? 0) + amount
         );
-        const category =
-          transaction.category_id === null
-            ? undefined
-            : categoryById.get(transaction.category_id);
-        if (classifyCategoryPillar(category) === 'needs') {
+        if (pillar === 'needs') {
           cycle.needsExpense += amount;
-        } else if (classifyCategoryPillar(category) === 'wants') {
-          cycle.wantsExpense += amount;
         } else {
-          cycle.savingsExpense += amount;
+          cycle.wantsExpense += amount;
         }
       }
     }
@@ -293,7 +319,12 @@ export function AnalysisView({
         .slice(-1)[0] ?? null;
     const averageIncome = rangeIncome / rangeCycleDivisor;
     const averageExpense = rangeExpense / rangeCycleDivisor;
-    const averageNetSavings = (rangeIncome - rangeExpense) / rangeCycleDivisor;
+    const rangeSavings = rangeCompletedCycles.reduce(
+      (sum, cycle) => sum + cycle.savingsExpense,
+      0
+    );
+    const averageNetSavings =
+      (rangeIncome - rangeExpense - rangeSavings) / rangeCycleDivisor;
 
     return {
       cycles,
@@ -313,7 +344,7 @@ export function AnalysisView({
       averageNetSavings,
       savingsRate:
         rangeIncome > 0
-          ? ((rangeIncome - rangeExpense) / rangeIncome) * 100
+          ? (rangeSavings / rangeIncome) * 100
           : 0,
       averageNeedsExpense: completedNeedsExpense / diagnosticCycleDivisor,
       completedOtherExpense,
@@ -439,14 +470,16 @@ export function AnalysisView({
     todayDate <= selectedCycle.range.endDate;
   const singleCycleIncome = selectedCycle?.income ?? 0;
   const singleCycleExpense = selectedCycle?.expense ?? 0;
-  const singleCycleNetSavings = singleCycleIncome - singleCycleExpense;
+  const singleCycleSavingsAllocation = selectedCycle?.savingsExpense ?? 0;
+  const singleCycleNetSavings =
+    singleCycleIncome - singleCycleExpense - singleCycleSavingsAllocation;
   const singleCycleSavingsRate =
-    singleCycleIncome > 0 ? (singleCycleNetSavings / singleCycleIncome) * 100 : 0;
+    singleCycleIncome > 0
+      ? (singleCycleSavingsAllocation / singleCycleIncome) * 100
+      : 0;
   const previousCycleSavingsRate =
     previousSelectedCycle && previousSelectedCycle.income > 0
-      ? ((previousSelectedCycle.income - previousSelectedCycle.expense) /
-          previousSelectedCycle.income) *
-        100
+      ? (previousSelectedCycle.savingsExpense / previousSelectedCycle.income) * 100
       : 0;
   const selectedIncomeChange = previousSelectedCycle
     ? getPercentChange(singleCycleIncome, previousSelectedCycle.income)
@@ -457,7 +490,9 @@ export function AnalysisView({
   const selectedSavingsChange = previousSelectedCycle
     ? getPercentChange(
         singleCycleNetSavings,
-        previousSelectedCycle.income - previousSelectedCycle.expense
+        previousSelectedCycle.income -
+          previousSelectedCycle.expense -
+          previousSelectedCycle.savingsExpense
       )
     : null;
   const selectedSavingsRateChange = previousSelectedCycle
@@ -535,12 +570,12 @@ export function AnalysisView({
       'Kebutuhan',
       'Keinginan',
       'Tabungan',
-      'Total Pengeluaran',
+      'Pengeluaran Konsumsi',
       'Arus Kas Bersih',
       'Rasio Tabungan (%)',
     ];
     const rows = reportCycles.map((cycle) => {
-      const netCashFlow = cycle.income - cycle.expense;
+      const netCashFlow = cycle.income - cycle.expense - cycle.savingsExpense;
       return [
         formatCycleRangeLabel(cycle.range),
         cycle.income,
@@ -549,13 +584,19 @@ export function AnalysisView({
         cycle.savingsExpense,
         cycle.expense,
         netCashFlow,
-        cycle.income > 0 ? Number(((netCashFlow / cycle.income) * 100).toFixed(2)) : '',
+        cycle.income > 0
+          ? Number(((cycle.savingsExpense / cycle.income) * 100).toFixed(2))
+          : '',
       ];
     });
     const fileName = selectedCycle
       ? `laporan-arus-kas-${selectedCycle.key}.csv`
       : `laporan-arus-kas-${cycleCount}-siklus.csv`;
     exportRowsToCsv(headers, rows, fileName);
+  };
+  const selectCycle = (cycleKey: string | null) => {
+    setCycleCount(1);
+    setSelectedCycleKey(cycleKey);
   };
 
   return (
@@ -592,6 +633,8 @@ export function AnalysisView({
                 setSelectedCycleKey(
                   analysis.latestCompletedPeriod?.key ?? activeCycleKey
                 );
+              } else {
+                setSelectedCycleKey(null);
               }
             }}
             className="rounded-xl border border-white/[0.1] bg-slate-800 px-3 py-2.5 pr-8 text-sm font-semibold text-slate-100 focus:border-emerald-500/50 focus:outline-none"
@@ -763,7 +806,7 @@ export function AnalysisView({
         <article className={averageCardClass}>
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-sky-300">
             <Wallet className="h-4 w-4" />
-            {cycleCount === 1 ? 'Tabungan Bersih Siklus' : 'Rata-Rata Tabungan Bersih / Siklus'}
+            {cycleCount === 1 ? 'Arus Kas Bersih Siklus' : 'Rata-Rata Arus Kas Bersih / Siklus'}
           </div>
           <p
             className={`mt-3 text-2xl font-extrabold tabular-nums ${
@@ -781,7 +824,7 @@ export function AnalysisView({
         <article className={averageCardClass}>
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-amber-300">
             <BarChart3 className="h-4 w-4" />
-            Rasio Penghematan
+            Rasio Tabungan
           </div>
           <p
             className={`mt-3 text-2xl font-extrabold tabular-nums ${
@@ -792,7 +835,7 @@ export function AnalysisView({
           >
             {(cycleCount === 1 ? singleCycleSavingsRate : analysis.savingsRate).toFixed(1)}%
           </p>
-          <p className="mt-1 text-[11px] text-slate-500">Tabungan bersih dibanding total pemasukan</p>
+          <p className="mt-1 text-[11px] text-slate-500">Alokasi tabungan dibanding total pemasukan</p>
           {cycleCount === 1
             ? renderSelectedChange(selectedSavingsRateChange, true)
             : renderChange(savingsRateChange, true)}
@@ -871,7 +914,7 @@ export function AnalysisView({
                     maxBarSize={28}
                     cursor="pointer"
                     onClick={(_data, index) =>
-                      setSelectedCycleKey(chartData[index]?.key ?? null)
+                      selectCycle(chartData[index]?.key ?? null)
                     }
                   >
                     {chartData.map((cycle) => (
@@ -893,7 +936,7 @@ export function AnalysisView({
                     maxBarSize={28}
                     cursor="pointer"
                     onClick={(_data, index) =>
-                      setSelectedCycleKey(chartData[index]?.key ?? null)
+                      selectCycle(chartData[index]?.key ?? null)
                     }
                   >
                     {chartData.map((cycle) => (
@@ -916,7 +959,7 @@ export function AnalysisView({
               <button
                 key={cycle.key}
                 type="button"
-                onClick={() => setSelectedCycleKey(cycle.key)}
+                onClick={() => selectCycle(cycle.key)}
                 className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${
                   selectedCycle?.key === cycle.key
                     ? 'border-emerald-400/40 bg-emerald-400/10 text-emerald-200'
@@ -1056,7 +1099,7 @@ export function AnalysisView({
           <div>
             <h2 className="text-base font-bold text-slate-50">Laporan Arus Kas per Siklus</h2>
             <p className="mt-1 text-xs text-slate-400">
-              Rasio tabungan = (pemasukan − pengeluaran) ÷ pemasukan. Transfer antar dompet tidak dihitung.
+              Pengeluaran = kebutuhan + keinginan. Arus kas bersih = pemasukan − pengeluaran konsumsi − tabungan; rasio tabungan = tabungan ÷ pemasukan. Transfer antar dompet biasa tidak dihitung.
             </p>
             <p className="mt-1 text-xs text-slate-500">
               {selectedCycle
@@ -1092,16 +1135,18 @@ export function AnalysisView({
                 <th className="px-4 py-3 text-right font-semibold">Kebutuhan</th>
                 <th className="px-4 py-3 text-right font-semibold">Keinginan</th>
                 <th className="px-4 py-3 text-right font-semibold">Tabungan</th>
-                <th className="px-4 py-3 text-right font-semibold">Pengeluaran</th>
+                <th className="px-4 py-3 text-right font-semibold">Pengeluaran Konsumsi</th>
                 <th className="px-4 py-3 text-right font-semibold">Arus Kas Bersih</th>
                 <th className="px-4 py-3 text-right font-semibold">Rasio Tabungan</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.06] text-slate-200">
               {reportCycles.map((cycle) => {
-                const netCashFlow = cycle.income - cycle.expense;
+                const netCashFlow = cycle.income - cycle.expense - cycle.savingsExpense;
                 const savingsRate =
-                  cycle.income > 0 ? `${((netCashFlow / cycle.income) * 100).toFixed(1)}%` : '—';
+                  cycle.income > 0
+                    ? `${((cycle.savingsExpense / cycle.income) * 100).toFixed(1)}%`
+                    : '—';
                 return (
                   <tr key={cycle.key}>
                     <td className="whitespace-nowrap px-4 py-3 font-semibold">
@@ -1147,21 +1192,14 @@ export function AnalysisView({
                 {selectedCycle
                   ? `Rincian pengeluaran siklus ${formatMonthLabel(selectedCycle.key, true)}`
                   : `Total pengeluaran untuk ${cycleCount} siklus`}
-                {' · '}transfer tidak dihitung.
+                {' · '}pengeluaran = kebutuhan + keinginan.
               </p>
             </div>
             {selectedCycle && (
               <div className="flex flex-wrap items-center gap-2">
                 <span className="rounded-full border border-sky-400/20 bg-sky-400/10 px-2.5 py-1 text-xs font-semibold text-sky-200">
-                  Menampilkan: {formatMonthLabel(selectedCycle.key, true)}
+                  Periode utama: {formatMonthLabel(selectedCycle.key, true)}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedCycleKey(null)}
-                  className="rounded-lg border border-white/[0.1] px-3 py-1.5 text-xs font-semibold text-slate-300 transition hover:border-white/20 hover:text-white"
-                >
-                  Reset ke Semua Siklus
-                </button>
               </div>
             )}
           </div>

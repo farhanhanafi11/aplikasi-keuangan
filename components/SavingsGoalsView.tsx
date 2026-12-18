@@ -16,7 +16,6 @@ import { supabase } from '@/lib/supabase';
 import { formatDateIndo, formatRupiah, getTodayDate } from '@/lib/format';
 import { addSavingsGoalReference } from '@/lib/transactionUtils';
 import type { Account, SavingsGoal } from '@/types/finance';
-import { ConfirmDialog } from './ConfirmDialog';
 import { CustomDatePicker } from './CustomDatePicker';
 import { RupiahInput } from './RupiahInput';
 
@@ -104,6 +103,9 @@ export function SavingsGoalsView({
   const [savingGoal, setSavingGoal] = useState(false);
   const [deletingGoalId, setDeletingGoalId] = useState<string | null>(null);
   const [goalToDelete, setGoalToDelete] = useState<SavingsGoal | null>(null);
+  const [goalDeleteOption, setGoalDeleteOption] = useState<'delete-transactions' | 'archive-transactions'>(
+    'delete-transactions'
+  );
 
   // Add Fund modal
   const [fundModalGoal, setFundModalGoal] = useState<SavingsGoal | null>(null);
@@ -196,20 +198,42 @@ export function SavingsGoalsView({
     }
   };
 
-  const handleDeleteGoal = async (goal: SavingsGoal) => {
+  const handleDeleteGoal = async (
+    goal: SavingsGoal,
+    archiveTransactions: boolean
+  ): Promise<boolean> => {
     setDeletingGoalId(goal.id);
     try {
-      const { error } = await supabase
-        .from('savings_goals')
-        .delete()
-        .eq('id', goal.id)
-        .eq('user_id', userId);
+      const { data: transactionCount, error } = await supabase.rpc('delete_savings_goal', {
+        p_goal_id: goal.id,
+        p_archive_transactions: archiveTransactions,
+      });
       if (error) throw error;
-      onToast('success', `Target "${goal.name}" berhasil dihapus.`);
-      await onRefresh();
+      if (typeof transactionCount !== 'number') {
+        throw new Error('Jumlah transaksi terkait tidak diterima dari server.');
+      }
+
+      setGoalToDelete(null);
+      onToast(
+        'success',
+        archiveTransactions
+          ? `Target "${goal.name}" dihapus; ${transactionCount} transaksi disimpan sebagai arsip.`
+          : `Target "${goal.name}" dan ${transactionCount} transaksi setoran dihapus; saldo dompet dikoreksi oleh basis data.`
+      );
+      try {
+        await onRefresh();
+      } catch (refreshError: unknown) {
+        const message =
+          refreshError instanceof Error
+            ? refreshError.message
+            : 'Gagal memuat ulang data setelah target dihapus.';
+        onToast('error', `Target telah dihapus, tetapi data belum berhasil diperbarui: ${message}`);
+      }
+      return true;
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Gagal menghapus target tabungan.';
       onToast('error', msg);
+      return false;
     } finally {
       setDeletingGoalId(null);
     }
@@ -254,6 +278,7 @@ export function SavingsGoalsView({
           account_id: fundAccountId,
           to_account_id: null,
           category_id: null,
+          savings_goal_id: fundModalGoal.id,
           type: 'expense',
           amount: fundAmount,
           date: fundDate,
@@ -588,7 +613,10 @@ export function SavingsGoalsView({
                     <button
                       type="button"
                       disabled={deletingGoalId === goal.id}
-                      onClick={() => setGoalToDelete(goal)}
+                      onClick={() => {
+                        setGoalDeleteOption('delete-transactions');
+                        setGoalToDelete(goal);
+                      }}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-400 hover:bg-rose-500/10 rounded-lg transition disabled:opacity-50 cursor-pointer"
                     >
                       {deletingGoalId === goal.id ? (
@@ -792,16 +820,89 @@ export function SavingsGoalsView({
         </div>
       )}
       {goalToDelete && (
-        <ConfirmDialog
-          title="Hapus Target Tabungan"
-          message={`Hapus target tabungan "${goalToDelete.name}"?`}
-          isBusy={deletingGoalId === goalToDelete.id}
-          onCancel={() => setGoalToDelete(null)}
-          onConfirm={async () => {
-            await handleDeleteGoal(goalToDelete);
-            setGoalToDelete(null);
-          }}
-        />
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+          <section
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="delete-goal-dialog-title"
+            className="w-full max-w-lg space-y-5 rounded-2xl border border-slate-700 bg-slate-800 p-5 text-slate-100 shadow-2xl"
+          >
+            <div>
+              <h2 id="delete-goal-dialog-title" className="text-base font-bold text-slate-50">
+                Hapus Target Tabungan
+              </h2>
+              <p className="mt-1.5 text-sm text-slate-300">
+                Pilih apa yang harus dilakukan pada transaksi setoran untuk “{goalToDelete.name}”.
+              </p>
+            </div>
+
+            <fieldset className="space-y-3">
+              <legend className="sr-only">Pilihan penghapusan target tabungan</legend>
+              <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5">
+                <input
+                  type="radio"
+                  name="goal-delete-option"
+                  value="delete-transactions"
+                  checked={goalDeleteOption === 'delete-transactions'}
+                  onChange={() => setGoalDeleteOption('delete-transactions')}
+                  disabled={deletingGoalId === goalToDelete.id}
+                  className="mt-1 accent-rose-400"
+                />
+                <span>
+                  <span className="block text-sm font-semibold text-slate-100">
+                    Opsi 1 (Default): Hapus target &amp; transaksi setoran terkait
+                  </span>
+                  <span className="mt-1 block text-xs leading-relaxed text-slate-300">
+                    Baris transaksi dihapus; saldo dompet dikoreksi sekali oleh trigger basis data.
+                  </span>
+                </span>
+              </label>
+              <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-600 bg-slate-900/60 p-3.5">
+                <input
+                  type="radio"
+                  name="goal-delete-option"
+                  value="archive-transactions"
+                  checked={goalDeleteOption === 'archive-transactions'}
+                  onChange={() => setGoalDeleteOption('archive-transactions')}
+                  disabled={deletingGoalId === goalToDelete.id}
+                  className="mt-1 accent-emerald-400"
+                />
+                <span>
+                  <span className="block text-sm font-semibold text-slate-100">
+                    Opsi 2: Hapus target saja, simpan riwayat transaksi sebagai arsip
+                  </span>
+                  <span className="mt-1 block text-xs leading-relaxed text-slate-300">
+                    Tautan target dilepas dan transaksi tetap ada; saldo dompet tidak berubah.
+                  </span>
+                </span>
+              </label>
+            </fieldset>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingGoalId === goalToDelete.id}
+                onClick={() => setGoalToDelete(null)}
+                className="rounded-xl border border-slate-600 px-4 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={deletingGoalId === goalToDelete.id}
+                onClick={async () => {
+                  await handleDeleteGoal(
+                    goalToDelete,
+                    goalDeleteOption === 'archive-transactions'
+                  );
+                }}
+                className="rounded-xl border border-rose-500/30 bg-rose-500/15 px-4 py-2 text-xs font-bold text-rose-300 transition hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {deletingGoalId === goalToDelete.id ? 'Menghapus...' : 'Hapus Target'}
+              </button>
+            </div>
+          </section>
+        </div>
       )}
     </div>
   );

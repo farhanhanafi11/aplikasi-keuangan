@@ -6,7 +6,7 @@ import { exportTransactionsToCsv, formatRupiah, getErrorMessage } from '@/lib/fo
 import {
   addSavingsGoalReference,
   getSavingsGoalDisplayNote,
-  getSavingsGoalIdFromNote,
+  getSavingsGoalIdForTransaction,
   isSavingsGoalTransaction,
   isTransferTransaction,
 } from '@/lib/transactionUtils';
@@ -48,6 +48,7 @@ interface Transaction {
   user_id?: string;
   account_id: string;
   category_id?: string | null;
+  savings_goal_id?: string | null;
   type: 'expense' | 'income' | 'transfer';
   amount: number;
   date: string;
@@ -137,42 +138,13 @@ const isValidDateValue = (value: string): boolean => {
   );
 };
 
-function getSavingsGoalIdForTransaction(
-  transaction: Transaction,
-  savingsGoals: SavingsGoal[]
-): string | null {
-  const referencedGoalId = getSavingsGoalIdFromNote(transaction.note);
-  if (referencedGoalId) return referencedGoalId;
-
-  const note = transaction.note?.trim() ?? '';
-  const namedGoal = /^(?:setoran\s+)?tabungan:\s*(.+?)(?:\s+-\s+|$)/i.exec(note)?.[1]?.trim();
-  if (namedGoal) {
-    return (
-      savingsGoals.find(
-        (goal) => goal.name.toLocaleLowerCase('id-ID') === namedGoal.toLocaleLowerCase('id-ID')
-      )?.id ?? null
-    );
-  }
-
-  if (transaction.type === 'transfer') {
-    const normalizedNote = note.toLocaleLowerCase('id-ID');
-    return (
-      savingsGoals.find((goal) =>
-        normalizedNote.includes(goal.name.toLocaleLowerCase('id-ID'))
-      )?.id ?? null
-    );
-  }
-  return null;
-}
-
 function isSavingsGoalDeposit(
   transaction: Transaction,
   savingsGoals: SavingsGoal[]
 ): boolean {
   return (
     isSavingsGoalTransaction(transaction) ||
-    (transaction.type === 'transfer' &&
-      getSavingsGoalIdForTransaction(transaction, savingsGoals) !== null)
+    getSavingsGoalIdForTransaction(transaction, savingsGoals) !== null
   );
 }
 
@@ -503,6 +475,7 @@ export default function TransactionsSection({
         user_id: userId,
         account_id: formAccountId,
         category_id: catId,
+        savings_goal_id: nextSavingsGoalId,
         type: txType,
         amount: finalAmount,
         date: formDate,

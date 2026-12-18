@@ -4,6 +4,7 @@ import type {
   Category,
   Debt,
   HouseholdAsset,
+  SavingsGoal,
   Transaction,
 } from '@/types/finance';
 
@@ -270,14 +271,20 @@ export function addSavingsGoalReference(note: string, goalId: string): string {
 }
 
 export function isSavingsContribution(
-  transaction: Pick<Transaction, 'type' | 'note' | 'category_id'>,
+  transaction: Pick<Transaction, 'type' | 'note' | 'category_id'> &
+    Partial<Pick<Transaction, 'savings_goal_id'>>,
   categoryPillar?: BudgetPillar | null
 ): boolean {
   const note = transaction.note?.trim() ?? '';
   const hasGoalReference = getSavingsGoalIdFromNote(note) !== null;
 
+  if (transaction.savings_goal_id) return true;
   if (transaction.type === 'transfer') {
-    return hasGoalReference || /^(tabungan:|setoran tabungan:)/i.test(note);
+    return (
+      categoryPillar === 'savings' ||
+      hasGoalReference ||
+      /^(tabungan:|setoran tabungan:)/i.test(note)
+    );
   }
   if (transaction.type !== 'expense') return false;
 
@@ -288,13 +295,49 @@ export function isSavingsContribution(
 }
 
 export function isSavingsGoalTransaction(
-  transaction: { note?: string | null }
+  transaction: { note?: string | null; savings_goal_id?: string | null }
 ): boolean {
   const note = transaction.note?.trim() ?? '';
   return (
+    Boolean(transaction.savings_goal_id) ||
     getSavingsGoalIdFromNote(note) !== null ||
     /^(?:setoran\s+)?tabungan:/i.test(note)
   );
+}
+
+export function getSavingsGoalIdForTransaction(
+  transaction: {
+    type?: Transaction['type'];
+    note?: string | null;
+    savings_goal_id?: string | null;
+  },
+  savingsGoals: readonly Pick<SavingsGoal, 'id' | 'name'>[]
+): string | null {
+  if (transaction.savings_goal_id) return transaction.savings_goal_id;
+
+  const referencedGoalId = getSavingsGoalIdFromNote(transaction.note);
+  if (referencedGoalId) return referencedGoalId;
+
+  const note = transaction.note?.trim() ?? '';
+  const namedGoal = /^(?:setoran\s+)?tabungan:\s*(.+?)(?:\s+-\s+|$)/i.exec(note)?.[1]?.trim();
+  if (namedGoal) {
+    return (
+      savingsGoals.find(
+        (goal) => goal.name.toLocaleLowerCase('id-ID') === namedGoal.toLocaleLowerCase('id-ID')
+      )?.id ?? null
+    );
+  }
+
+  if (transaction.type === 'transfer') {
+    const normalizedNote = note.toLocaleLowerCase('id-ID');
+    return (
+      savingsGoals.find((goal) =>
+        normalizedNote.includes(goal.name.toLocaleLowerCase('id-ID'))
+      )?.id ?? null
+    );
+  }
+
+  return null;
 }
 
 export interface BudgetCycleRange {

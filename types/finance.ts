@@ -43,6 +43,7 @@ export interface Transaction {
   account_id: string;
   to_account_id: string | null;
   category_id: string | null;
+  savings_goal_id?: string | null;
   type: TransactionType;
   amount: number;
   date: string;

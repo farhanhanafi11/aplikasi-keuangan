@@ -59,6 +59,7 @@ import {
   getNetBudgetUsed,
   isAccountIncludedInBudget,
   isSavingsContribution,
+  isSavingsGoalTransaction,
   isTransferTransaction,
   shiftMonth,
 } from '@/lib/transactionUtils';
@@ -518,15 +519,27 @@ export function BudgetsView({
       (sum, category) => sum + Number(budgetByCategory.get(category.id)?.amount ?? 0),
       0
     );
+    const accountById = new Map(accounts.map((account) => [account.id, account]));
+    let goalContributions = 0;
     const spent = monthlyTransactions.reduce((sum, transaction) => {
       const category = transaction.category_id
         ? categoryById.get(transaction.category_id)
         : undefined;
-      const categoryPillar = category?.pillar ?? 'needs';
-      const isSavings = isSavingsContribution(transaction, category?.pillar);
+      const categoryPillar = classifyCategoryPillar(category);
+      const isSavings = isSavingsContribution(transaction, categoryPillar);
 
       if (pillar === 'savings') {
+        if (isSavings && isSavingsGoalTransaction(transaction)) {
+          goalContributions += Number(transaction.amount);
+        }
         return isSavings ? sum + Number(transaction.amount) : sum;
+      }
+
+      if (
+        transaction.type === 'expense' &&
+        !isAccountIncludedInBudget(accountById.get(transaction.account_id))
+      ) {
+        return sum;
       }
 
       if (isTransferTransaction(transaction) || isSavings) return sum;
@@ -539,6 +552,7 @@ export function BudgetsView({
       categories: pillarCategories,
       allocated,
       spent,
+      goalContributions,
       limit: Math.round((totalBudget * activeRatios[pillar]) / 100),
     };
   };
@@ -969,6 +983,11 @@ export function BudgetsView({
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-slate-400">{pillar.description}</p>
+                {pillar.id === 'savings' && totals.goalContributions > 0 && (
+                  <p className="mt-1 text-[11px] font-medium text-emerald-300">
+                    Termasuk {formatRupiah(totals.goalContributions)} dari Target Tabungan
+                  </p>
+                )}
                 <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
                   <span>
                     Batas: <strong className="text-slate-100">{formatRupiah(totals.limit)}</strong>

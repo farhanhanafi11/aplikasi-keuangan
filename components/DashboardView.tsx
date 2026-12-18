@@ -37,6 +37,7 @@ import { AnimatedNumber } from './AnimatedNumber';
 import { FEATURE_NAV_ITEMS, type MobileMenuId } from '@/lib/navigation';
 import {
   classifyCategoryPillar,
+  getBudgetPoolTransferAdjustment,
   getSavingsGoalDisplayNote,
   type BudgetIncomeSource,
   type BudgetRolloverAction,
@@ -50,6 +51,7 @@ import {
   getEligibleBudgetExpenseUsed,
   getEndOfMonthSalaryIncome,
   getNetBudgetUsed,
+  isAccountIncludedInBudget,
   isSavingsContribution,
   isTransferTransaction,
   shiftMonth,
@@ -263,7 +265,7 @@ export function DashboardView({
 
   const monthlyMetrics = useMemo(() => {
     let income = 0;
-    let expense = 0;
+    let consumptionExpense = 0;
     let needsExpense = 0;
     let wantsExpense = 0;
     let savingsActual = 0;
@@ -273,7 +275,10 @@ export function DashboardView({
       const category = transaction.category_id
         ? categoryById.get(transaction.category_id)
         : undefined;
-      const isSavings = isSavingsContribution(transaction, category?.pillar);
+      const isSavings = isSavingsContribution(
+        transaction,
+        classifyCategoryPillar(category)
+      );
       if (isTransferTransaction(transaction)) {
         if (isSavings) savingsActual += amount;
         continue;
@@ -284,18 +289,17 @@ export function DashboardView({
       }
       if (transaction.type !== 'expense') continue;
 
-      expense += amount;
       if (isSavings) {
         savingsActual += amount;
       } else {
         const pillar = classifyCategoryPillar(category);
         if (pillar === 'needs') needsExpense += amount;
-        else if (pillar === 'savings') savingsActual += amount;
         else wantsExpense += amount;
+        consumptionExpense += amount;
       }
     }
 
-    return { income, expense, needsExpense, wantsExpense, savingsActual };
+    return { income, consumptionExpense, needsExpense, wantsExpense, savingsActual };
   }, [cycleTransactions, categoryById]);
 
   const automaticBudgetIncome = getBudgetIncomeForSource(
@@ -331,6 +335,38 @@ export function DashboardView({
     rolloverAction === 'rollover'
   );
   const dailyBudgetUsed = getNetBudgetUsed(cycleTransactions, accounts);
+  const budgetUsageBreakdown = useMemo(() => {
+    let consumption = 0;
+    let needs = 0;
+    let wants = 0;
+    let savingsAllocation = 0;
+    const accountById = new Map(accounts.map((account) => [account.id, account]));
+    for (const transaction of cycleTransactions) {
+      if (
+        transaction.type !== 'expense' ||
+        isTransferTransaction(transaction) ||
+        !isAccountIncludedInBudget(accountById.get(transaction.account_id))
+      ) {
+        continue;
+      }
+
+      const category = transaction.category_id
+        ? categoryById.get(transaction.category_id)
+        : undefined;
+      if (isSavingsContribution(transaction, classifyCategoryPillar(category))) {
+        savingsAllocation += Number(transaction.amount);
+      } else {
+        const amount = Number(transaction.amount);
+        consumption += amount;
+        if (classifyCategoryPillar(category) === 'needs') needs += amount;
+        else wants += amount;
+      }
+    }
+
+    return { consumption, needs, wants, savingsAllocation };
+  }, [accounts, categoryById, cycleTransactions]);
+  const netNonDailyTransferImpact =
+    -getBudgetPoolTransferAdjustment(cycleTransactions, accounts);
   const budgetRemaining = monthlyBudget - dailyBudgetUsed;
   const budgetUsePercent =
     monthlyBudget > 0
@@ -367,8 +403,8 @@ export function DashboardView({
           : automaticBudgetIncome * DEFAULT_PILLAR_RATIOS.savings,
     };
     const actuals = {
-      needs: monthlyMetrics.needsExpense,
-      wants: monthlyMetrics.wantsExpense,
+      needs: budgetUsageBreakdown.needs,
+      wants: budgetUsageBreakdown.wants,
       savings: monthlyMetrics.savingsActual,
     };
 
@@ -427,6 +463,10 @@ export function DashboardView({
     const totals = new Map<string, number>();
     for (const transaction of cycleTransactions) {
       if (transaction.type !== 'expense' || isTransferTransaction(transaction)) continue;
+      const category = transaction.category_id
+        ? categoryById.get(transaction.category_id)
+        : undefined;
+      if (isSavingsContribution(transaction, classifyCategoryPillar(category))) continue;
       const key = transaction.category_id ?? '__uncategorized__';
       totals.set(key, (totals.get(key) ?? 0) + Number(transaction.amount));
     }
@@ -440,12 +480,15 @@ export function DashboardView({
           name: category?.name ?? 'Tanpa Kategori',
           pillar,
           amount,
-          percent: monthlyMetrics.expense > 0 ? (amount / monthlyMetrics.expense) * 100 : 0,
+          percent:
+            monthlyMetrics.consumptionExpense > 0
+              ? (amount / monthlyMetrics.consumptionExpense) * 100
+              : 0,
         };
       })
       .sort((first, second) => second.amount - first.amount)
       .slice(0, 5);
-  }, [cycleTransactions, categoryById, monthlyMetrics.expense]);
+  }, [cycleTransactions, categoryById, monthlyMetrics.consumptionExpense]);
 
   const recentTransactions = useMemo(
     () =>
@@ -700,15 +743,23 @@ export function DashboardView({
               </div>
               <p className="mt-2 whitespace-nowrap text-sm font-extrabold tabular-nums text-rose-300 sm:text-base">
                 {hideBalances ? (
-                  maskedMoney(monthlyMetrics.expense)
+                  maskedMoney(monthlyMetrics.consumptionExpense)
                 ) : (
                   <AnimatedNumber
-                    value={monthlyMetrics.expense}
+                    value={monthlyMetrics.consumptionExpense}
                     className="text-sm font-extrabold text-rose-300 sm:text-base"
                   />
                 )}
               </p>
               <p className="mt-1 text-[11px] text-slate-400">{cycleRangeLabel}</p>
+              {monthlyMetrics.savingsActual > 0 && (
+                <p className="mt-1 text-[11px] font-medium text-emerald-300">
+                  Alokasi Tabungan:{' '}
+                  {hideBalances
+                    ? maskedMoney(monthlyMetrics.savingsActual)
+                    : formatRupiah(monthlyMetrics.savingsActual)}
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -829,6 +880,13 @@ export function DashboardView({
           </p>
           <p className="mt-2 text-sm font-semibold text-slate-300">
             Terpakai bersih {formatRupiah(dailyBudgetUsed)} dari {formatRupiah(monthlyBudget)}
+          </p>
+          <p className="mt-1 text-[11px] text-slate-400">
+            Konsumsi {formatRupiah(budgetUsageBreakdown.consumption)}
+            {budgetUsageBreakdown.savingsAllocation > 0 &&
+              ` + Alokasi Tabungan ${formatRupiah(budgetUsageBreakdown.savingsAllocation)}`}
+            {netNonDailyTransferImpact !== 0 &&
+              ` + Transfer neto dompet non-harian ${formatRupiah(netNonDailyTransferImpact)}`}
           </p>
           <p className={`mt-1 text-xs font-semibold ${budgetRemaining < 0 ? 'text-rose-400' : 'text-emerald-300'}`}>
             Sisa {formatRupiah(budgetRemaining)}
