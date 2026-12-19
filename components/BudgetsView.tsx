@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState, type FormEvent } from 'react';
+import { Fragment, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CalendarRange,
@@ -11,6 +11,7 @@ import {
   Plus,
   RotateCcw,
   Sparkles,
+  Target,
   Trash2,
   Unlock,
   X,
@@ -946,6 +947,48 @@ export function BudgetsView({
   const renderPillar = (pillar: (typeof PILLARS)[number]) => {
     const totals = getPillarTotals(pillar.id);
     const allocationDelta = totals.allocated - totals.limit;
+    const remainingPillar = totals.limit - totals.spent;
+    const goalContributionPercent =
+      totals.limit > 0 ? (totals.goalContributions / totals.limit) * 100 : 0;
+    const showGoalCard = pillar.id === 'savings' && totals.goalContributions > 0;
+    const tabunganCategoryId = totals.categories.find(
+      (category) => category.name.trim().toLowerCase() === 'tabungan'
+    )?.id;
+    const savingsGoalCard = showGoalCard ? (
+      <article
+        key="savings-goal"
+        className="rounded-xl border border-dashed border-slate-600/80 bg-slate-900/70 p-4"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-2 text-emerald-300">
+              <Target className="h-4 w-4" />
+            </div>
+            <h3 className="truncate text-sm font-bold text-slate-100">Target Tabungan</h3>
+          </div>
+          <span className="shrink-0 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+            Otomatis
+          </span>
+        </div>
+        <div className="mt-3 flex items-baseline justify-between gap-2">
+          <strong className="text-sm text-slate-100">{formatRupiah(totals.goalContributions)}</strong>
+          {totals.limit > 0 && (
+            <span className="text-xs font-semibold text-slate-400">
+              {goalContributionPercent.toFixed(0)}%
+            </span>
+          )}
+        </div>
+        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-700">
+          <div
+            className="h-full rounded-full bg-emerald-500 transition-all duration-500 ease-out"
+            style={{ width: `${Math.min(goalContributionPercent, 100)}%` }}
+          />
+        </div>
+        <p className="mt-3 text-[11px] leading-relaxed text-slate-400">
+          Di luar subkategori anggaran · dikelola di menu Target Tabungan
+        </p>
+      </article>
+    ) : null;
     const actualPillarPercent =
       totalBudget > 0 ? (totals.spent / totalBudget) * 100 : totals.spent > 0 ? 100 : 0;
     const overagePillarPercent = Math.max(0, actualPillarPercent - activeRatios[pillar.id]);
@@ -996,8 +1039,19 @@ export function BudgetsView({
                     Teralokasi: <strong className="text-slate-100">{formatRupiah(totals.allocated)}</strong>
                   </span>
                   <span>
-                    Terpakai: <strong className="text-slate-100">{formatRupiah(totals.spent)}</strong>
+                    {pillar.id === 'savings' ? 'Tersisihkan' : 'Terpakai'}:{' '}
+                    <strong className="text-slate-100">{formatRupiah(totals.spent)}</strong>
                   </span>
+                  {pillar.id === 'savings' && (
+                    <span className={remainingPillar < 0 ? 'text-amber-300' : 'text-emerald-300'}>
+                      {remainingPillar < 0 ? 'Melebihi batas:' : 'Sisa Pilar:'}{' '}
+                      <strong>
+                        {remainingPillar < 0
+                          ? `+${formatRupiah(Math.abs(remainingPillar))}`
+                          : formatRupiah(remainingPillar)}
+                      </strong>
+                    </span>
+                  )}
                 </div>
                 {totals.spent > totals.limit && (
                   <div className="mt-2">
@@ -1048,7 +1102,7 @@ export function BudgetsView({
           </div>
         </div>
 
-        {totals.categories.length > 0 ? (
+        {totals.categories.length > 0 || showGoalCard ? (
           <div className="grid grid-cols-1 gap-4 p-4 md:grid-cols-2 sm:p-5 xl:grid-cols-3">
             {totals.categories.map((category) => {
               const budget = budgetByCategory.get(category.id);
@@ -1060,66 +1114,70 @@ export function BudgetsView({
                 percent > 100 ? 'bg-red-500' : percent >= 80 ? 'bg-amber-500' : 'bg-emerald-500';
 
               return (
-                <article key={category.id} className="rounded-xl border border-slate-700/70 bg-slate-900/70 p-4">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <div className="rounded-lg border border-slate-700 bg-slate-800 p-2 text-slate-300">
-                        <CategoryIcon icon={category.icon} categoryName={category.name} className="h-4 w-4" />
+                <Fragment key={category.id}>
+                  <article className="rounded-xl border border-slate-700/70 bg-slate-900/70 p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <div className="rounded-lg border border-slate-700 bg-slate-800 p-2 text-slate-300">
+                          <CategoryIcon icon={category.icon} categoryName={category.name} className="h-4 w-4" />
+                        </div>
+                        <h3 className="truncate text-sm font-bold text-slate-100">{category.name}</h3>
                       </div>
-                      <h3 className="truncate text-sm font-bold text-slate-100">{category.name}</h3>
+                      <span className={`shrink-0 text-xs font-bold ${percent > 100 ? 'text-rose-400' : 'text-slate-400'}`}>
+                        {percent.toFixed(0)}%
+                      </span>
                     </div>
-                    <span className={`shrink-0 text-xs font-bold ${percent > 100 ? 'text-rose-400' : 'text-slate-400'}`}>
-                      {percent.toFixed(0)}%
-                    </span>
-                  </div>
-                  <p className="mt-3 text-xs text-slate-400">
-                    Terpakai <strong className="text-slate-100">{formatRupiah(spent)}</strong> dari{' '}
-                    <strong className="text-slate-100">{formatRupiah(limit)}</strong>
-                  </p>
-                  <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-200">
-                    <div
-                      className={`h-full rounded-full transition-all ${barClass}`}
-                      style={{ width: `${Math.min(percent, 100)}%` }}
-                    />
-                  </div>
-                  <p className={`mt-2 text-xs font-semibold ${remaining < 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
-                    Sisa {formatRupiah(remaining)}
-                  </p>
-                  <div className="mt-3 flex items-center justify-between border-t border-slate-700/70 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => openCategoryBudgetModal(category)}
-                      className="text-xs font-semibold text-emerald-400 hover:text-emerald-300"
-                    >
-                      Atur Budget
-                    </button>
-                    <div className="flex gap-1">
+                    <p className="mt-3 text-xs text-slate-400">
+                      Terpakai <strong className="text-slate-100">{formatRupiah(spent)}</strong> dari{' '}
+                      <strong className="text-slate-100">{formatRupiah(limit)}</strong>
+                    </p>
+                    <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-200">
+                      <div
+                        className={`h-full rounded-full transition-all ${barClass}`}
+                        style={{ width: `${Math.min(percent, 100)}%` }}
+                      />
+                    </div>
+                    <p className={`mt-2 text-xs font-semibold ${remaining < 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                      Sisa {formatRupiah(remaining)}
+                    </p>
+                    <div className="mt-3 flex items-center justify-between border-t border-slate-700/70 pt-2">
                       <button
                         type="button"
-                        aria-label={`Edit subkategori ${category.name}`}
-                        onClick={() => openCategoryModal(pillar.id, category)}
-                        className="rounded-md p-1.5 text-slate-400 hover:bg-slate-700 hover:text-sky-400"
+                        onClick={() => openCategoryBudgetModal(category)}
+                        className="text-xs font-semibold text-emerald-400 hover:text-emerald-300"
                       >
-                        <Pencil className="h-3.5 w-3.5" />
+                        Atur Budget
                       </button>
-                      <button
-                        type="button"
-                        aria-label={`Hapus subkategori ${category.name}`}
-                        disabled={savingAction === `category:${category.id}`}
-                        onClick={() => setCategoryToDelete(category)}
-                        className="rounded-md p-1.5 text-slate-400 hover:bg-slate-700 hover:text-rose-400 disabled:opacity-50"
-                      >
-                        {savingAction === `category:${category.id}` ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Trash2 className="h-3.5 w-3.5" />
-                        )}
-                      </button>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          aria-label={`Edit subkategori ${category.name}`}
+                          onClick={() => openCategoryModal(pillar.id, category)}
+                          className="rounded-md p-1.5 text-slate-400 hover:bg-slate-700 hover:text-sky-400"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Hapus subkategori ${category.name}`}
+                          disabled={savingAction === `category:${category.id}`}
+                          onClick={() => setCategoryToDelete(category)}
+                          className="rounded-md p-1.5 text-slate-400 hover:bg-slate-700 hover:text-rose-400 disabled:opacity-50"
+                        >
+                          {savingAction === `category:${category.id}` ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                </article>
+                  </article>
+                  {showGoalCard && category.id === tabunganCategoryId && savingsGoalCard}
+                </Fragment>
               );
             })}
+            {showGoalCard && !tabunganCategoryId && savingsGoalCard}
           </div>
         ) : (
           <div className="px-5 py-8 text-center text-sm text-slate-400">
