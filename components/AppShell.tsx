@@ -781,10 +781,10 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                   accounts={accounts}
                   categories={categories}
                   transactions={transactions}
-                  budgets={budgets}
                   savingsGoals={savingsGoals}
                   cycleStartDay={cycleStartDay}
-                  budgetIncomeSource={budgetSettings.budgetIncomeSource}
+                  strategyId={budgetSettings.strategyId}
+                  customRatios={budgetSettings.customRatios}
                   manualBudgetOverrides={budgetSettings.manualBudgetOverrides}
                   budgetRolloverActions={budgetSettings.rolloverActions}
                   onAddTransaction={handleOpenAddTx}
@@ -833,7 +833,6 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                   recurringBills={recurringBills}
                   recurringBillPayments={recurringBillPayments}
                   cycleStartDay={cycleStartDay}
-                  budgetIncomeSource={budgetSettings.budgetIncomeSource}
                   strategyId={budgetSettings.strategyId}
                   customRatios={budgetSettings.customRatios}
                   manualBudgetOverrides={budgetSettings.manualBudgetOverrides}

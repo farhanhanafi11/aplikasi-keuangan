@@ -50,16 +50,11 @@ import {
   type BudgetRolloverAction,
   type BudgetCycleStartDay,
   classifyCategoryPillar,
-  getBudgetCycleIncome,
+  getBudgetCycleSummary,
   getBudgetCycleRange,
   getBudgetBaseBudget,
-  getBudgetIncomeForSource,
   getBudgetTotalWithRollover,
   getCurrentBudgetCycleMonth,
-  getEndOfMonthSalaryIncome,
-  getNetBudgetUsed,
-  isAccountIncludedInBudget,
-  isSavingsContribution,
   isSavingsGoalTransaction,
   isTransferTransaction,
   shiftMonth,
@@ -74,7 +69,6 @@ interface BudgetsViewProps {
   recurringBills: RecurringBill[];
   recurringBillPayments: RecurringBillPayment[];
   cycleStartDay: BudgetCycleStartDay;
-  budgetIncomeSource: BudgetIncomeSource;
   strategyId: BudgetStrategyId;
   customRatios: BudgetPillarRatios;
   manualBudgetOverrides: Record<string, number>;
@@ -197,7 +191,6 @@ export function BudgetsView({
   recurringBills,
   recurringBillPayments,
   cycleStartDay: savedCycleStartDay,
-  budgetIncomeSource,
   strategyId,
   customRatios,
   manualBudgetOverrides,
@@ -291,14 +284,6 @@ export function BudgetsView({
     () => getBudgetCycleRange(shiftMonth(selectedMonth, -1), cycleStartDay),
     [selectedMonth, cycleStartDay]
   );
-  const cycleBeforePreviousRange = useMemo(
-    () => getBudgetCycleRange(shiftMonth(selectedMonth, -2), cycleStartDay),
-    [selectedMonth, cycleStartDay]
-  );
-  const accountById = useMemo(
-    () => new Map(accounts.map((account) => [account.id, account])),
-    [accounts]
-  );
   const previousMonth = shiftMonth(selectedMonth, -1);
   const monthlyTransactions = useMemo(
     () =>
@@ -319,58 +304,23 @@ export function BudgetsView({
       }),
     [transactions, previousCycleRange]
   );
-  const monthlyIncome = useMemo(
-    () => getBudgetCycleIncome(transactions, cycleRange, accounts),
-    [transactions, cycleRange, accounts]
+  const monthlySummary = useMemo(
+    () => getBudgetCycleSummary(monthlyTransactions, cycleRange, categories),
+    [categories, cycleRange, monthlyTransactions]
   );
-  const previousCycleIncome = useMemo(
-    () => getBudgetCycleIncome(transactions, previousCycleRange, accounts),
-    [transactions, previousCycleRange, accounts]
+  const previousCycleSummary = useMemo(
+    () => getBudgetCycleSummary(previousCycleTransactions, previousCycleRange, categories),
+    [categories, previousCycleRange, previousCycleTransactions]
   );
-  const cycleBeforePreviousIncome = useMemo(
-    () => getBudgetCycleIncome(transactions, cycleBeforePreviousRange, accounts),
-    [transactions, cycleBeforePreviousRange, accounts]
-  );
-  const endOfMonthSalaryIncome = useMemo(
-    () => getEndOfMonthSalaryIncome(transactions, selectedMonth, accounts),
-    [transactions, selectedMonth, accounts]
-  );
-  const previousEndOfMonthSalaryIncome = useMemo(
-    () => getEndOfMonthSalaryIncome(transactions, previousMonth, accounts),
-    [transactions, previousMonth, accounts]
-  );
-  const automaticBudgetIncome = useMemo(() => {
-    return getBudgetIncomeForSource(
-      budgetIncomeSource,
-      monthlyIncome,
-      previousCycleIncome,
-      endOfMonthSalaryIncome
-    );
-  }, [budgetIncomeSource, endOfMonthSalaryIncome, monthlyIncome, previousCycleIncome]);
-  const previousAutomaticBudgetIncome = getBudgetIncomeForSource(
-    budgetIncomeSource,
-    previousCycleIncome,
-    cycleBeforePreviousIncome,
-    previousEndOfMonthSalaryIncome
-  );
+  const automaticBudgetIncome = monthlySummary.totalIncome;
+  const previousAutomaticBudgetIncome = previousCycleSummary.totalIncome;
   const hasManualTotal = Object.prototype.hasOwnProperty.call(manualBudgetOverrides, selectedMonth);
   const baseBudget = getBudgetBaseBudget(
     selectedMonth,
     automaticBudgetIncome,
     manualBudgetOverrides
   );
-  const previousCycleTotalUsed = useMemo(
-    () =>
-      previousCycleTransactions
-        .filter(
-          (transaction) =>
-            transaction.type === 'expense' &&
-            !isTransferTransaction(transaction) &&
-            isAccountIncludedInBudget(accountById.get(transaction.account_id))
-        )
-        .reduce((sum, transaction) => sum + Number(transaction.amount), 0),
-    [accountById, previousCycleTransactions]
-  );
+  const previousCycleTotalUsed = previousCycleSummary.totalBudgetUsed;
   const totalBudgetSiklusLalu = getBudgetBaseBudget(
     previousMonth,
     previousAutomaticBudgetIncome,
@@ -386,10 +336,7 @@ export function BudgetsView({
     previousCycleTotalUsed,
     rolloverAction === 'rollover'
   );
-  const totalUsed = useMemo(
-    () => getNetBudgetUsed(monthlyTransactions, accounts),
-    [accounts, monthlyTransactions]
-  );
+  const totalUsed = monthlySummary.totalBudgetUsed;
   const remainingBudget = totalBudget - totalUsed;
   const totalWalletBalance = accounts.reduce((sum, account) => sum + Number(account.balance ?? 0), 0);
   const totalTagihanBelumBayar = recurringBills
@@ -401,6 +348,10 @@ export function BudgetsView({
     )
     .reduce((sum, bill) => sum + Number(bill.amount), 0);
   const freeSpendableBudget = remainingBudget - totalTagihanBelumBayar;
+  const activeRatios = strategyId === 'custom' ? customRatios : STRATEGIES[strategyId].ratios;
+  const remainingConsumptionBudget =
+    (totalBudget * (activeRatios.needs + activeRatios.wants)) / 100 -
+    monthlySummary.totalConsumption;
   const today = new Date();
   const currentCycleMonth = getCurrentBudgetCycleMonth(cycleStartDay, today);
   const cycleStart = new Date(`${cycleRange.startDate}T00:00:00`);
@@ -415,9 +366,9 @@ export function BudgetsView({
       : selectedMonth > currentCycleMonth
         ? totalDays
         : 0;
-  const dailySafeLimit = remainingDays > 0 ? Math.max(0, freeSpendableBudget) / remainingDays : 0;
-
-  const activeRatios = strategyId === 'custom' ? customRatios : STRATEGIES[strategyId].ratios;
+  const dailySafeLimit =
+    Math.max(0, remainingConsumptionBudget - totalTagihanBelumBayar) /
+    Math.max(1, remainingDays);
   const ratiosTotal = activeRatios.needs + activeRatios.wants + activeRatios.savings;
   const ratiosAreValid = Math.abs(ratiosTotal - 100) < 0.000001;
   const overallPercent = totalBudget > 0
@@ -443,14 +394,16 @@ export function BudgetsView({
   }, [monthlyTransactions]);
 
   const usageChartCategories = useMemo<UsageChartCategory[]>(() => {
-    const totals = new Map(spentByCategory);
+    const totals = new Map<string, number>();
     for (const transaction of monthlyTransactions) {
       if (
         transaction.type === 'expense' &&
-        !isTransferTransaction(transaction) &&
-        !transaction.category_id
+        !isTransferTransaction(transaction)
       ) {
-        totals.set('__uncategorized__', (totals.get('__uncategorized__') ?? 0) + Number(transaction.amount));
+        const categoryId = isSavingsGoalTransaction(transaction)
+          ? '__target_savings__'
+          : transaction.category_id ?? '__uncategorized__';
+        totals.set(categoryId, (totals.get(categoryId) ?? 0) + Number(transaction.amount));
       }
     }
 
@@ -458,8 +411,15 @@ export function BudgetsView({
       .filter(([, amount]) => amount > 0)
       .map(([id, amount]) => {
         const category = id.startsWith('__') ? undefined : categoryById.get(id);
-        const pillar = classifyCategoryPillar(category);
-        const name = id === '__uncategorized__' ? 'Tanpa Kategori' : category?.name ?? 'Kategori';
+        const pillar = id === '__target_savings__'
+          ? 'savings'
+          : classifyCategoryPillar(category);
+        const name =
+          id === '__target_savings__'
+            ? 'Target Tabungan'
+            : id === '__uncategorized__'
+              ? 'Tanpa Kategori'
+              : category?.name ?? 'Kategori';
         return {
           id,
           name,
@@ -471,9 +431,14 @@ export function BudgetsView({
       })
       .sort((first, second) => second.amount - first.amount)
       .map((category, index) => ({ ...category, color: USAGE_CHART_COLORS[index % USAGE_CHART_COLORS.length] }));
-  }, [spentByCategory, monthlyTransactions, categoryById, totalBudget]);
+  }, [monthlyTransactions, categoryById, totalBudget]);
 
-  const usageChartPercent = usageChartCategories.reduce((sum, category) => sum + category.percent, 0);
+  const usageChartPercent =
+    totalBudget > 0
+      ? Math.max(0, (totalUsed / totalBudget) * 100)
+      : totalUsed > 0
+        ? 100
+        : 0;
   const usageChartRemainingPercent = Math.max(0, 100 - usageChartPercent);
   const usageChartScale = Math.max(100, usageChartPercent);
   const usageChartCircumference = 2 * Math.PI * 56;
@@ -490,7 +455,7 @@ export function BudgetsView({
       ? [{
           id: '__remaining__',
           label: 'Sisa Budget',
-          amount: Math.max(0, totalBudget - usageChartCategories.reduce((sum, category) => sum + category.amount, 0)),
+          amount: Math.max(0, totalBudget - totalUsed),
           percent: usageChartRemainingPercent,
           color: '#475569',
           isRemaining: true,
@@ -508,9 +473,11 @@ export function BudgetsView({
       (transaction) =>
         transaction.type === 'expense' &&
         !isTransferTransaction(transaction) &&
-        (drilldownCategory.id === '__uncategorized__'
-          ? !transaction.category_id
-          : transaction.category_id === drilldownCategory.id)
+        (drilldownCategory.id === '__target_savings__'
+          ? isSavingsGoalTransaction(transaction)
+          : drilldownCategory.id === '__uncategorized__'
+            ? !transaction.category_id
+            : transaction.category_id === drilldownCategory.id)
     );
   }, [drilldownCategory, monthlyTransactions]);
 
@@ -520,34 +487,19 @@ export function BudgetsView({
       (sum, category) => sum + Number(budgetByCategory.get(category.id)?.amount ?? 0),
       0
     );
-    const accountById = new Map(accounts.map((account) => [account.id, account]));
-    let goalContributions = 0;
-    const spent = monthlyTransactions.reduce((sum, transaction) => {
-      const category = transaction.category_id
-        ? categoryById.get(transaction.category_id)
-        : undefined;
-      const categoryPillar = classifyCategoryPillar(category);
-      const isSavings = isSavingsContribution(transaction, categoryPillar);
-
-      if (pillar === 'savings') {
-        if (isSavings && isSavingsGoalTransaction(transaction)) {
-          goalContributions += Number(transaction.amount);
-        }
-        return isSavings ? sum + Number(transaction.amount) : sum;
-      }
-
-      if (
-        transaction.type === 'expense' &&
-        !isAccountIncludedInBudget(accountById.get(transaction.account_id))
-      ) {
-        return sum;
-      }
-
-      if (isTransferTransaction(transaction) || isSavings) return sum;
-      return transaction.type === 'expense' && categoryPillar === pillar
-        ? sum + Number(transaction.amount)
-        : sum;
-    }, 0);
+    const goalContributions = monthlyTransactions.reduce(
+      (sum, transaction) =>
+        transaction.type === 'expense' && isSavingsGoalTransaction(transaction)
+          ? sum + Number(transaction.amount)
+          : sum,
+      0
+    );
+    const spent =
+      pillar === 'savings'
+        ? monthlySummary.totalSavingsAllocation
+        : pillar === 'needs'
+          ? monthlySummary.needsConsumption
+          : monthlySummary.wantsConsumption;
 
     return {
       categories: pillarCategories,
@@ -1248,9 +1200,6 @@ export function BudgetsView({
   const handleCycleStartDayChange = (nextDay: BudgetCycleStartDay) => {
     setCycleStartDay(nextDay);
     setCycleSettingsError(null);
-    if (nextDay !== 1 && budgetIncomeSource === 'end_of_month_salary') {
-      void onSaveBudgetSettings({ budgetIncomeSource: 'current' });
-    }
   };
   const handleSaveCycleStartDay = async () => {
     setIsSavingCycleSettings(true);
@@ -1387,34 +1336,14 @@ export function BudgetsView({
                       Siklus akhir bulan dimulai pada tanggal terakhir bulan sebelumnya dan berakhir sehari sebelum tanggal terakhir bulan aktif.
                     </span>
                   </div>
-                  <fieldset className="space-y-1.5">
-                    <legend className="text-xs font-semibold text-slate-300">
+                  <div className="space-y-1.5 rounded-xl border border-white/[0.06] bg-slate-900/50 px-3 py-2">
+                    <p className="text-xs font-semibold text-slate-300">
                       Sumber Budget Otomatis
-                    </legend>
-                    {([
-                      ['current', 'Pemasukan Siklus Ini'],
-                      ['previous', 'Pemasukan Siklus Lalu'],
-                      ['end_of_month_salary', 'Gaji Akhir Bulan (Tgl 25–31 → Bulan Depan)'],
-                    ] as const).map(([source, label]) => (
-                      <label
-                        key={source}
-                        className="flex cursor-pointer items-center gap-2 rounded-xl border border-white/[0.06] bg-slate-900/50 px-3 py-2 text-[11px] leading-4 text-slate-200"
-                      >
-                        <input
-                          type="radio"
-                          name="budget-income-source"
-                          value={source}
-                          checked={budgetIncomeSource === source}
-                          onChange={() => {
-                            void onSaveBudgetSettings({ budgetIncomeSource: source });
-                            if (source === 'end_of_month_salary') setCycleStartDay(1);
-                          }}
-                          className="accent-emerald-500"
-                        />
-                        {label}
-                      </label>
-                    ))}
-                  </fieldset>
+                    </p>
+                    <p className="text-[11px] leading-4 text-slate-400">
+                      Total pemasukan seluruh dompet pribadi pada siklus aktif.
+                    </p>
+                  </div>
                   {cycleSettingsError && (
                     <p role="alert" className="text-xs font-medium text-rose-400">
                       {cycleSettingsError}
@@ -1547,7 +1476,11 @@ export function BudgetsView({
               <AnimatedNumber value={remainingBudget} />
             </p>
             <p className="mt-2 text-sm text-slate-300">
-              Terpakai bersih {formatRupiah(totalUsed)} dari {formatRupiah(totalBudget)} · {formatMonthLabel(selectedMonth)}
+              Terpakai/Tersisihkan {formatRupiah(totalUsed)} dari {formatRupiah(totalBudget)} · {formatMonthLabel(selectedMonth)}
+            </p>
+            <p className="mt-1 text-xs text-slate-400">
+              Konsumsi {formatRupiah(monthlySummary.totalConsumption)} + Tabungan{' '}
+              {formatRupiah(monthlySummary.totalSavingsAllocation)}
             </p>
             {totalTagihanBelumBayar > 0 && (
               <p className={`mt-2 text-xs font-semibold ${freeSpendableBudget < 0 ? 'text-rose-300' : 'text-amber-200'}`}>
@@ -1563,7 +1496,8 @@ export function BudgetsView({
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
               <span className="font-semibold text-slate-300">{overallPercent.toFixed(1)}% budget terpakai</span>
               <span className="text-slate-400">
-                Batas aman harian: {formatRupiah(dailySafeLimit)}/hari (sisa {remainingDays} dari {totalDays} hari)
+                Batas aman harian: {formatRupiah(dailySafeLimit)}/hari dari sisa ruang konsumsi
+                {' '}(sisa {remainingDays} dari {totalDays} hari)
               </span>
             </div>
           </div>
@@ -1831,7 +1765,7 @@ export function BudgetsView({
                   <span className="text-xs font-semibold text-slate-300">Sisa Budget</span>
                   <span className="text-right">
                     <span className="block whitespace-nowrap text-xs font-bold tabular-nums text-slate-200">
-                      {formatRupiah(Math.max(0, totalBudget - usageChartCategories.reduce((sum, category) => sum + category.amount, 0)))}
+                      {formatRupiah(Math.max(0, totalBudget - totalUsed))}
                     </span>
                     <span className="block text-[10px] font-semibold tabular-nums text-slate-400">
                       {usageChartRemainingPercent.toFixed(1)}%
@@ -1872,7 +1806,7 @@ export function BudgetsView({
             </div>
             <RupiahInput value={manualTotalAmount} onChange={setManualTotalAmount} required />
             <p className="text-xs text-slate-500">
-              Jika tidak ada budget manual, sumber pemasukan yang dipilih digunakan otomatis.
+              Jika tidak ada budget manual, total pemasukan siklus aktif seluruh dompet menjadi dasar anggaran otomatis.
               {rolloverAmount > 0 &&
                 ` Nilai ini adalah budget dasar; rollover ${formatRupiah(rolloverAmount)} tetap ditambahkan terpisah.`}
             </p>

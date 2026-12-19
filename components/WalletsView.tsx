@@ -442,7 +442,7 @@ export function WalletsView({
                                 <p className="text-[11px] text-slate-400 capitalize">{acc.type}</p>
                                 {acc.include_in_budget === false && (
                                   <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                                    Dompet Non-Harian
+                                    Dana Cadangan/Parkir
                                   </span>
                                 )}
                               </div>
@@ -681,12 +681,12 @@ export function WalletsView({
                 />
                 <span>
                   <span className="block text-sm font-semibold text-slate-100">
-                    Masuk Hitungan Budget Harian (Dompet Operasional)
+                    Pengelompokan Kas Operasional vs. Dana Cadangan/Parkir
                   </span>
                   <span className="mt-1 block text-xs leading-relaxed text-slate-400">
-                    Jika dimatikan, dompet ini diperlakukan sebagai rekening non-harian.
-                    Transfer dari dompet harian ke dompet ini akan mengurangi Sisa Budget
-                    Bisa Dipakai tanpa dicatat sebagai tabungan.
+                    Dicentang = Kas Operasional; tidak dicentang = Dana Cadangan/Parkir.
+                    Pengaturan ini hanya mengelompokkan rincian likuiditas dan tidak memotong
+                    anggaran saat transfer antar-dompet.
                   </span>
                 </span>
               </label>

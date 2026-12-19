@@ -8,7 +8,7 @@ import type {
   Transaction,
 } from '@/types/finance';
 
-export function isAccountIncludedInBudget(
+export function isOperationalCashAccount(
   account: Pick<Account, 'include_in_budget'> | undefined
 ): boolean {
   return account?.include_in_budget !== false;
@@ -62,6 +62,72 @@ export interface NetWorthSummary {
   netWorth: number;
 }
 
+export interface BudgetCycleSummary {
+  totalIncome: number;
+  totalConsumption: number;
+  totalSavingsAllocation: number;
+  totalBudgetUsed: number;
+  needsConsumption: number;
+  wantsConsumption: number;
+  transactionCount: number;
+  categoryConsumptionTotals: Map<string, number>;
+}
+
+export function getBudgetCycleSummary(
+  transactions: readonly Transaction[],
+  range: BudgetCycleRange,
+  categories: readonly Category[]
+): BudgetCycleSummary {
+  const categoryById = new Map(categories.map((category) => [category.id, category]));
+  const summary: BudgetCycleSummary = {
+    totalIncome: 0,
+    totalConsumption: 0,
+    totalSavingsAllocation: 0,
+    totalBudgetUsed: 0,
+    needsConsumption: 0,
+    wantsConsumption: 0,
+    transactionCount: 0,
+    categoryConsumptionTotals: new Map(),
+  };
+
+  for (const transaction of transactions) {
+    const transactionDate = transaction.date.slice(0, 10);
+    if (transactionDate < range.startDate || transactionDate > range.endDate) continue;
+
+    if (transaction.type === 'income') {
+      summary.totalIncome += Number(transaction.amount);
+      summary.transactionCount += 1;
+      continue;
+    }
+    if (transaction.type !== 'expense' || isTransferTransaction(transaction)) continue;
+
+    const amount = Number(transaction.amount);
+    const category = transaction.category_id
+      ? categoryById.get(transaction.category_id)
+      : undefined;
+    const pillar = classifyCategoryPillar(category);
+    summary.transactionCount += 1;
+
+    if (isSavingsGoalTransaction(transaction) || pillar === 'savings') {
+      summary.totalSavingsAllocation += amount;
+      continue;
+    }
+
+    summary.totalConsumption += amount;
+    if (pillar === 'needs') summary.needsConsumption += amount;
+    else summary.wantsConsumption += amount;
+
+    const categoryId = transaction.category_id ?? '__uncategorized__';
+    summary.categoryConsumptionTotals.set(
+      categoryId,
+      (summary.categoryConsumptionTotals.get(categoryId) ?? 0) + amount
+    );
+  }
+
+  summary.totalBudgetUsed = summary.totalConsumption + summary.totalSavingsAllocation;
+  return summary;
+}
+
 export function getNetWorthSummary(
   accounts: readonly Account[],
   householdAssets: readonly HouseholdAsset[],
@@ -101,16 +167,6 @@ export function getNetWorthSummary(
   };
 }
 
-export function getBudgetIncomeForSource(
-  source: BudgetIncomeSource,
-  currentCycleIncome: number,
-  previousCycleIncome: number,
-  endOfMonthSalaryIncome: number
-): number {
-  if (source === 'end_of_month_salary') return endOfMonthSalaryIncome;
-  return source === 'current' ? currentCycleIncome : previousCycleIncome;
-}
-
 export function getBudgetBaseBudget(
   month: string,
   automaticIncome: number,
@@ -142,99 +198,6 @@ export function parseManualBudgetOverrides(rawValue: string | null): Record<stri
     overrides[month] = amount;
   }
   return overrides;
-}
-
-export function getBudgetPoolTransferAdjustment(
-  transactions: readonly Transaction[],
-  accounts: readonly Account[]
-): number {
-  const accountById = new Map(accounts.map((account) => [account.id, account]));
-  return transactions.reduce((adjustment, transaction) => {
-    if (transaction.type !== 'transfer' || !transaction.to_account_id) return adjustment;
-
-    const sourceIncluded = isAccountIncludedInBudget(
-      accountById.get(transaction.account_id)
-    );
-    const destinationIncluded = isAccountIncludedInBudget(
-      accountById.get(transaction.to_account_id)
-    );
-    const amount = Number(transaction.amount);
-
-    if (sourceIncluded && !destinationIncluded) return adjustment - amount;
-    if (!sourceIncluded && destinationIncluded) return adjustment + amount;
-    return adjustment;
-  }, 0);
-}
-
-export function getEligibleBudgetExpenseUsed(
-  transactions: readonly Transaction[],
-  accounts: readonly Account[]
-): number {
-  const accountById = new Map(accounts.map((account) => [account.id, account]));
-  return transactions
-    .filter(
-      (transaction) =>
-        transaction.type === 'expense' &&
-        !isTransferTransaction(transaction) &&
-        isAccountIncludedInBudget(accountById.get(transaction.account_id))
-    )
-    .reduce((sum, transaction) => sum + Number(transaction.amount), 0);
-}
-
-export function getNetBudgetUsed(
-  transactions: readonly Transaction[],
-  accounts: readonly Account[]
-): number {
-  return (
-    getEligibleBudgetExpenseUsed(transactions, accounts) -
-    getBudgetPoolTransferAdjustment(transactions, accounts)
-  );
-}
-
-export function getBudgetCycleIncome(
-  transactions: readonly Transaction[],
-  range: BudgetCycleRange,
-  accounts: readonly Account[]
-): number {
-  const accountById = new Map(accounts.map((account) => [account.id, account]));
-  return transactions.reduce((sum, transaction) => {
-    const transactionDate = transaction.date.slice(0, 10);
-    if (
-      transaction.type === 'income' &&
-      !isTransferTransaction(transaction) &&
-      isAccountIncludedInBudget(accountById.get(transaction.account_id)) &&
-      transactionDate >= range.startDate &&
-      transactionDate <= range.endDate
-    ) {
-      return sum + Number(transaction.amount);
-    }
-    return sum;
-  }, 0);
-}
-
-export function getEndOfMonthSalaryIncome(
-  transactions: readonly Transaction[],
-  month: string,
-  accounts: readonly Account[]
-): number {
-  const accountById = new Map(accounts.map((account) => [account.id, account]));
-  const previousMonth = shiftMonth(month, -1);
-  return transactions.reduce((sum, transaction) => {
-    if (
-      transaction.type !== 'income' ||
-      isTransferTransaction(transaction) ||
-      !isAccountIncludedInBudget(accountById.get(transaction.account_id))
-    ) return sum;
-    const transactionDate = transaction.date.slice(0, 10);
-    const transactionDay = Number(transactionDate.slice(8, 10));
-    const isPreviousMonthLateIncome =
-      transactionDate.startsWith(previousMonth) && transactionDay >= 25;
-    const isCurrentMonthEarlyIncome =
-      transactionDate.startsWith(month) && transactionDay >= 1 && transactionDay <= 24;
-    return isPreviousMonthLateIncome || isCurrentMonthEarlyIncome
-      ? sum + Number(transaction.amount)
-      : sum;
-  }, 0);
 }
 
 export function getBudgetTotalWithRollover(

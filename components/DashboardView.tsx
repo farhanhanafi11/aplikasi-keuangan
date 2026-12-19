@@ -37,36 +37,39 @@ import { AnimatedNumber } from './AnimatedNumber';
 import { FEATURE_NAV_ITEMS, type MobileMenuId } from '@/lib/navigation';
 import {
   classifyCategoryPillar,
-  getBudgetPoolTransferAdjustment,
   getSavingsGoalDisplayNote,
-  type BudgetIncomeSource,
   type BudgetRolloverAction,
   type BudgetCycleStartDay,
   getBudgetBaseBudget,
-  getBudgetCycleIncome,
+  getBudgetCycleSummary,
   getBudgetCycleRange,
-  getBudgetIncomeForSource,
   getBudgetTotalWithRollover,
   getCurrentBudgetCycleMonth,
-  getEligibleBudgetExpenseUsed,
-  getEndOfMonthSalaryIncome,
-  getNetBudgetUsed,
-  isAccountIncludedInBudget,
-  isSavingsContribution,
+  isOperationalCashAccount,
+  isSavingsGoalTransaction,
   isTransferTransaction,
   shiftMonth,
 } from '@/lib/transactionUtils';
-import type { Account, Budget, BudgetPillar, Category, NavTab, SavingsGoal, Transaction } from '@/types/finance';
+import type {
+  Account,
+  BudgetPillar,
+  BudgetPillarRatios,
+  BudgetStrategyId,
+  Category,
+  NavTab,
+  SavingsGoal,
+  Transaction,
+} from '@/types/finance';
 
 interface DashboardViewProps {
   userEmail: string;
   accounts: Account[];
   categories: Category[];
   transactions: Transaction[];
-  budgets: Budget[];
   savingsGoals: SavingsGoal[];
   cycleStartDay: BudgetCycleStartDay;
-  budgetIncomeSource: BudgetIncomeSource;
+  strategyId: BudgetStrategyId;
+  customRatios: BudgetPillarRatios;
   manualBudgetOverrides: Record<string, number>;
   budgetRolloverActions: Record<string, Exclude<BudgetRolloverAction, null>>;
   onAddTransaction: (presetDate?: string) => void;
@@ -90,10 +93,10 @@ const PILLAR_BADGE_LABELS: Record<BudgetPillar, string> = {
   wants: 'Keinginan',
   savings: 'Tabungan',
 };
-const DEFAULT_PILLAR_RATIOS: Record<BudgetPillar, number> = {
-  needs: 0.5,
-  wants: 0.3,
-  savings: 0.2,
+const STRATEGY_PILLAR_RATIOS: Record<Exclude<BudgetStrategyId, 'custom'>, BudgetPillarRatios> = {
+  balanced: { needs: 50, wants: 30, savings: 20 },
+  goals: { needs: 50, wants: 20, savings: 30 },
+  acceleration: { needs: 40, wants: 20, savings: 40 },
 };
 const TRANSACTION_TYPE_META: Record<
   Transaction['type'],
@@ -153,10 +156,10 @@ export function DashboardView({
   accounts,
   categories,
   transactions,
-  budgets,
   savingsGoals,
   cycleStartDay,
-  budgetIncomeSource,
+  strategyId,
+  customRatios,
   manualBudgetOverrides,
   budgetRolloverActions,
   onAddTransaction,
@@ -194,6 +197,14 @@ export function DashboardView({
     () => accounts.reduce((sum, account) => sum + Number(account.balance ?? 0), 0),
     [accounts]
   );
+  const operationalWalletBalance = useMemo(
+    () =>
+      accounts
+        .filter((account) => isOperationalCashAccount(account))
+        .reduce((sum, account) => sum + Number(account.balance ?? 0), 0),
+    [accounts]
+  );
+  const reserveWalletBalance = totalWalletBalance - operationalWalletBalance;
   const totalSavingsCurrent = useMemo(
     () => savingsGoals.reduce((sum, goal) => sum + Number(goal.current_amount ?? 0), 0),
     [savingsGoals]
@@ -223,10 +234,6 @@ export function DashboardView({
     () => getBudgetCycleRange(previousMonth, cycleStartDay),
     [cycleStartDay, previousMonth]
   );
-  const cycleBeforePreviousRange = useMemo(
-    () => getBudgetCycleRange(shiftMonth(activeCycleMonth, -2), cycleStartDay),
-    [activeCycleMonth, cycleStartDay]
-  );
   const previousCycleTransactions = useMemo(
     () =>
       transactions.filter((transaction) => {
@@ -238,86 +245,16 @@ export function DashboardView({
       }),
     [previousCycleRange, transactions]
   );
-  const currentCycleIncome = useMemo(
-    () => getBudgetCycleIncome(transactions, cycleRange, accounts),
-    [accounts, cycleRange, transactions]
-  );
-  const previousCycleIncome = useMemo(
-    () => getBudgetCycleIncome(transactions, previousCycleRange, accounts),
-    [accounts, previousCycleRange, transactions]
-  );
-  const cycleBeforePreviousIncome = useMemo(
-    () => getBudgetCycleIncome(transactions, cycleBeforePreviousRange, accounts),
-    [accounts, cycleBeforePreviousRange, transactions]
-  );
-  const endOfMonthSalaryIncome = useMemo(
-    () => getEndOfMonthSalaryIncome(transactions, activeCycleMonth, accounts),
-    [accounts, activeCycleMonth, transactions]
-  );
-  const previousEndOfMonthSalaryIncome = useMemo(
-    () => getEndOfMonthSalaryIncome(transactions, previousMonth, accounts),
-    [accounts, previousMonth, transactions]
-  );
-  const monthBudgets = useMemo(
-    () => budgets.filter((budget) => budget.month === activeCycleMonth),
-    [budgets, activeCycleMonth]
-  );
-
   const monthlyMetrics = useMemo(() => {
-    let income = 0;
-    let consumptionExpense = 0;
-    let needsExpense = 0;
-    let wantsExpense = 0;
-    let savingsActual = 0;
-
-    for (const transaction of cycleTransactions) {
-      const amount = Number(transaction.amount);
-      const category = transaction.category_id
-        ? categoryById.get(transaction.category_id)
-        : undefined;
-      const isSavings = isSavingsContribution(
-        transaction,
-        classifyCategoryPillar(category)
-      );
-      if (isTransferTransaction(transaction)) {
-        if (isSavings) savingsActual += amount;
-        continue;
-      }
-      if (transaction.type === 'income') {
-        income += amount;
-        continue;
-      }
-      if (transaction.type !== 'expense') continue;
-
-      if (isSavings) {
-        savingsActual += amount;
-      } else {
-        const pillar = classifyCategoryPillar(category);
-        if (pillar === 'needs') needsExpense += amount;
-        else wantsExpense += amount;
-        consumptionExpense += amount;
-      }
-    }
-
-    return { income, consumptionExpense, needsExpense, wantsExpense, savingsActual };
-  }, [cycleTransactions, categoryById]);
-
-  const automaticBudgetIncome = getBudgetIncomeForSource(
-    budgetIncomeSource,
-    currentCycleIncome,
-    previousCycleIncome,
-    endOfMonthSalaryIncome
+    return getBudgetCycleSummary(cycleTransactions, cycleRange, categories);
+  }, [categories, cycleRange, cycleTransactions]);
+  const previousCycleSummary = useMemo(
+    () => getBudgetCycleSummary(previousCycleTransactions, previousCycleRange, categories),
+    [categories, previousCycleRange, previousCycleTransactions]
   );
-  const previousAutomaticBudgetIncome = getBudgetIncomeForSource(
-    budgetIncomeSource,
-    previousCycleIncome,
-    cycleBeforePreviousIncome,
-    previousEndOfMonthSalaryIncome
-  );
-  const previousCycleUsed = useMemo(
-    () => getEligibleBudgetExpenseUsed(previousCycleTransactions, accounts),
-    [accounts, previousCycleTransactions]
-  );
+  const automaticBudgetIncome = monthlyMetrics.totalIncome;
+  const previousAutomaticBudgetIncome = previousCycleSummary.totalIncome;
+  const previousCycleUsed = previousCycleSummary.totalBudgetUsed;
   const baseBudget = getBudgetBaseBudget(
     activeCycleMonth,
     automaticBudgetIncome,
@@ -334,44 +271,12 @@ export function DashboardView({
     previousCycleUsed,
     rolloverAction === 'rollover'
   );
-  const dailyBudgetUsed = getNetBudgetUsed(cycleTransactions, accounts);
-  const budgetUsageBreakdown = useMemo(() => {
-    let consumption = 0;
-    let needs = 0;
-    let wants = 0;
-    let savingsAllocation = 0;
-    const accountById = new Map(accounts.map((account) => [account.id, account]));
-    for (const transaction of cycleTransactions) {
-      if (
-        transaction.type !== 'expense' ||
-        isTransferTransaction(transaction) ||
-        !isAccountIncludedInBudget(accountById.get(transaction.account_id))
-      ) {
-        continue;
-      }
-
-      const category = transaction.category_id
-        ? categoryById.get(transaction.category_id)
-        : undefined;
-      if (isSavingsContribution(transaction, classifyCategoryPillar(category))) {
-        savingsAllocation += Number(transaction.amount);
-      } else {
-        const amount = Number(transaction.amount);
-        consumption += amount;
-        if (classifyCategoryPillar(category) === 'needs') needs += amount;
-        else wants += amount;
-      }
-    }
-
-    return { consumption, needs, wants, savingsAllocation };
-  }, [accounts, categoryById, cycleTransactions]);
-  const netNonDailyTransferImpact =
-    -getBudgetPoolTransferAdjustment(cycleTransactions, accounts);
-  const budgetRemaining = monthlyBudget - dailyBudgetUsed;
+  const totalBudgetUsed = monthlyMetrics.totalBudgetUsed;
+  const budgetRemaining = monthlyBudget - totalBudgetUsed;
   const budgetUsePercent =
     monthlyBudget > 0
-      ? Math.max(0, (dailyBudgetUsed / monthlyBudget) * 100)
-      : dailyBudgetUsed > 0
+      ? Math.max(0, (totalBudgetUsed / monthlyBudget) * 100)
+      : totalBudgetUsed > 0
         ? 100
         : 0;
   const budgetProgressColor =
@@ -382,36 +287,19 @@ export function DashboardView({
         : 'bg-emerald-400';
 
   const pillarProgress = (() => {
-    const allocated: Record<BudgetPillar, number> = { needs: 0, wants: 0, savings: 0 };
-    for (const budget of monthBudgets) {
-      const pillar = classifyCategoryPillar(categoryById.get(budget.category_id));
-      allocated[pillar] += Number(budget.amount ?? 0);
-    }
-
-    const targets = {
-      needs:
-        allocated.needs > 0
-          ? allocated.needs
-          : automaticBudgetIncome * DEFAULT_PILLAR_RATIOS.needs,
-      wants:
-        allocated.wants > 0
-          ? allocated.wants
-          : automaticBudgetIncome * DEFAULT_PILLAR_RATIOS.wants,
-      savings:
-        allocated.savings > 0
-          ? allocated.savings
-          : automaticBudgetIncome * DEFAULT_PILLAR_RATIOS.savings,
-    };
+    const activeRatios =
+      strategyId === 'custom' ? customRatios : STRATEGY_PILLAR_RATIOS[strategyId];
     const actuals = {
-      needs: budgetUsageBreakdown.needs,
-      wants: budgetUsageBreakdown.wants,
-      savings: monthlyMetrics.savingsActual,
+      needs: monthlyMetrics.needsConsumption,
+      wants: monthlyMetrics.wantsConsumption,
+      savings: monthlyMetrics.totalSavingsAllocation,
     };
 
     return (['needs', 'wants', 'savings'] as const).map((pillar) => {
+      const target = (monthlyBudget * activeRatios[pillar]) / 100;
       const percent =
-        targets[pillar] > 0
-          ? (actuals[pillar] / targets[pillar]) * 100
+        target > 0
+          ? (actuals[pillar] / target) * 100
           : actuals[pillar] > 0
             ? 100
             : 0;
@@ -419,7 +307,7 @@ export function DashboardView({
         id: pillar,
         label: PILLAR_LABELS[pillar],
         actual: actuals[pillar],
-        target: targets[pillar],
+        target,
         percent,
         status: getPillarStatus(pillar, percent),
         progressColor: getPillarProgressColor(pillar, percent),
@@ -430,7 +318,11 @@ export function DashboardView({
   const averageMonthlyNeedsExpense = useMemo(() => {
     const totalsByMonth = new Map<string, number>();
     for (const transaction of transactions) {
-      if (transaction.type !== 'expense' || isTransferTransaction(transaction)) continue;
+      if (
+        transaction.type !== 'expense' ||
+        isTransferTransaction(transaction) ||
+        isSavingsGoalTransaction(transaction)
+      ) continue;
       const category = transaction.category_id
         ? categoryById.get(transaction.category_id)
         : undefined;
@@ -447,8 +339,8 @@ export function DashboardView({
   }, [transactions, categoryById]);
 
   const runwayExpenseBase =
-    monthlyMetrics.needsExpense > 0
-      ? monthlyMetrics.needsExpense
+    monthlyMetrics.needsConsumption > 0
+      ? monthlyMetrics.needsConsumption
       : averageMonthlyNeedsExpense;
   const emergencyRunway =
     runwayExpenseBase > 0 ? totalWalletBalance / runwayExpenseBase : 0;
@@ -460,18 +352,7 @@ export function DashboardView({
       : 'bg-amber-500/10 text-amber-300';
 
   const topExpenseCategories = useMemo(() => {
-    const totals = new Map<string, number>();
-    for (const transaction of cycleTransactions) {
-      if (transaction.type !== 'expense' || isTransferTransaction(transaction)) continue;
-      const category = transaction.category_id
-        ? categoryById.get(transaction.category_id)
-        : undefined;
-      if (isSavingsContribution(transaction, classifyCategoryPillar(category))) continue;
-      const key = transaction.category_id ?? '__uncategorized__';
-      totals.set(key, (totals.get(key) ?? 0) + Number(transaction.amount));
-    }
-
-    return Array.from(totals.entries())
+    return Array.from(monthlyMetrics.categoryConsumptionTotals.entries())
       .map(([categoryId, amount]) => {
         const category = categoryId === '__uncategorized__' ? undefined : categoryById.get(categoryId);
         const pillar = classifyCategoryPillar(category);
@@ -481,14 +362,14 @@ export function DashboardView({
           pillar,
           amount,
           percent:
-            monthlyMetrics.consumptionExpense > 0
-              ? (amount / monthlyMetrics.consumptionExpense) * 100
+            monthlyMetrics.totalConsumption > 0
+              ? (amount / monthlyMetrics.totalConsumption) * 100
               : 0,
         };
       })
       .sort((first, second) => second.amount - first.amount)
       .slice(0, 5);
-  }, [cycleTransactions, categoryById, monthlyMetrics.consumptionExpense]);
+  }, [categoryById, monthlyMetrics]);
 
   const recentTransactions = useMemo(
     () =>
@@ -693,11 +574,20 @@ export function DashboardView({
                 {hideBalances ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
             </div>
+            <p className="mt-1 text-[11px] text-slate-400">
+              Operasional: {maskedMoney(operationalWalletBalance)} · Cadangan:{' '}
+              {maskedMoney(reserveWalletBalance)}
+            </p>
 
             <div className="mt-4 max-w-2xl">
               <div className="flex items-center justify-between gap-3 text-xs">
                 <span className="font-medium text-slate-300">
                   Penggunaan budget siklus ini
+                  <span className="ml-1.5 text-slate-500">
+                    · {Object.prototype.hasOwnProperty.call(manualBudgetOverrides, activeCycleMonth)
+                      ? 'Manual'
+                      : 'Otomatis'}
+                  </span>
                 </span>
                 <span className="font-bold text-white">{budgetUsePercent.toFixed(0)}%</span>
               </div>
@@ -708,8 +598,12 @@ export function DashboardView({
                 />
               </div>
               <p className="mt-2 text-xs text-slate-300">
-                Tabungan Terkumpul: {maskedMoney(totalSavingsCurrent)}
-                <span className="text-slate-400"> · dana terkunci</span>
+                Konsumsi {maskedMoney(monthlyMetrics.totalConsumption)} + Tabungan{' '}
+                {maskedMoney(monthlyMetrics.totalSavingsAllocation)} · Sisa{' '}
+                {maskedMoney(budgetRemaining)}
+              </p>
+              <p className="mt-1 text-[11px] text-slate-400">
+                Tabungan Terkumpul: {maskedMoney(totalSavingsCurrent)} · dana terkunci
               </p>
             </div>
           </div>
@@ -724,10 +618,10 @@ export function DashboardView({
               </div>
               <p className="mt-2 whitespace-nowrap text-sm font-extrabold tabular-nums text-emerald-300 sm:text-base">
                 {hideBalances ? (
-                  maskedMoney(monthlyMetrics.income)
+                  maskedMoney(monthlyMetrics.totalIncome)
                 ) : (
                   <AnimatedNumber
-                    value={monthlyMetrics.income}
+                    value={monthlyMetrics.totalIncome}
                     className="text-sm font-extrabold text-emerald-300 sm:text-base"
                   />
                 )}
@@ -743,23 +637,18 @@ export function DashboardView({
               </div>
               <p className="mt-2 whitespace-nowrap text-sm font-extrabold tabular-nums text-rose-300 sm:text-base">
                 {hideBalances ? (
-                  maskedMoney(monthlyMetrics.consumptionExpense)
+                  maskedMoney(monthlyMetrics.totalConsumption)
                 ) : (
                   <AnimatedNumber
-                    value={monthlyMetrics.consumptionExpense}
+                    value={monthlyMetrics.totalConsumption}
                     className="text-sm font-extrabold text-rose-300 sm:text-base"
                   />
                 )}
               </p>
               <p className="mt-1 text-[11px] text-slate-400">{cycleRangeLabel}</p>
-              {monthlyMetrics.savingsActual > 0 && (
-                <p className="mt-1 text-[11px] font-medium text-emerald-300">
-                  Alokasi Tabungan:{' '}
-                  {hideBalances
-                    ? maskedMoney(monthlyMetrics.savingsActual)
-                    : formatRupiah(monthlyMetrics.savingsActual)}
-                </p>
-              )}
+              <p className="mt-1 text-[11px] font-medium text-emerald-300">
+                Alokasi Tabungan: {maskedMoney(monthlyMetrics.totalSavingsAllocation)}
+              </p>
             </div>
           </div>
         </div>
@@ -879,14 +768,11 @@ export function DashboardView({
             <span className="ml-2 text-sm font-semibold text-slate-400">terpakai</span>
           </p>
           <p className="mt-2 text-sm font-semibold text-slate-300">
-            Terpakai bersih {formatRupiah(dailyBudgetUsed)} dari {formatRupiah(monthlyBudget)}
+            Terpakai {formatRupiah(totalBudgetUsed)} dari {formatRupiah(monthlyBudget)}
           </p>
           <p className="mt-1 text-[11px] text-slate-400">
-            Konsumsi {formatRupiah(budgetUsageBreakdown.consumption)}
-            {budgetUsageBreakdown.savingsAllocation > 0 &&
-              ` + Alokasi Tabungan ${formatRupiah(budgetUsageBreakdown.savingsAllocation)}`}
-            {netNonDailyTransferImpact !== 0 &&
-              ` + Transfer neto dompet non-harian ${formatRupiah(netNonDailyTransferImpact)}`}
+            Konsumsi {formatRupiah(monthlyMetrics.totalConsumption)} + Tabungan{' '}
+            {formatRupiah(monthlyMetrics.totalSavingsAllocation)}
           </p>
           <p className={`mt-1 text-xs font-semibold ${budgetRemaining < 0 ? 'text-rose-400' : 'text-emerald-300'}`}>
             Sisa {formatRupiah(budgetRemaining)}
@@ -919,7 +805,8 @@ export function DashboardView({
           </p>
           <p className="mt-2 text-xs text-slate-400">
             Berdasarkan saldo dompet dan{' '}
-            {monthlyMetrics.needsExpense > 0 ? 'pengeluaran kebutuhan siklus ini' : 'rata-rata pengeluaran kebutuhan'}.
+            {monthlyMetrics.needsConsumption > 0 ? 'pengeluaran kebutuhan siklus ini' : 'rata-rata pengeluaran kebutuhan'}
+            ; estimasi siklus berjalan.
           </p>
         </article>
       </section>
